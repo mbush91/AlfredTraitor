@@ -7,6 +7,9 @@ services:
       CYCLE_INTERVAL_SECONDS: ${CYCLE_INTERVAL_SECONDS:-7200}
       AI_MODEL: ${AI_MODEL:-disabled}
       DATABASE_PATH: /data/alfred.db
+      ALPACA_MONITOR_ENABLED: ${ALPACA_MONITOR_ENABLED:-false}
+      ALPACA_PAPER_KEY: ${ALPACA_PAPER_KEY:-}
+      ALPACA_PAPER_SECRET: ${ALPACA_PAPER_SECRET:-}
     volumes:
       - alfred-data:/data
     read_only: true

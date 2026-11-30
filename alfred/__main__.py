@@ -4,7 +4,9 @@ import signal
 import threading
 import time
 from alfred.config import Settings
-from alfred.engine import Decision, Engine
+from alfred.engine import Engine
+from alfred.alpaca import AlpacaClient, AlpacaConfig
+from alfred.portfolio import PortfolioMonitor, run_monitored_cycle
 from alfred.store import Store
 
 def main():
@@ -18,13 +20,13 @@ def main():
         signal.signal(sig, lambda *_: stop.set())
     with Store(settings.database_path) as store:
         engine = Engine(settings, store)
+        monitor = (PortfolioMonitor(AlpacaClient(AlpacaConfig.from_env()), store)
+                   if settings.monitor_enabled else None)
         while not stop.is_set():
             now = int(time.time())
             interval = settings.interval_seconds
             cycle_id = f"scheduled:{interval}:{now // interval}"
-            # No market/model adapter exists yet; absent evidence means HOLD.
-            recorded = engine.run_cycle(cycle_id, lambda: Decision(
-                "", "HOLD", "Research and model adapters are not configured in this release"))
+            recorded = run_monitored_cycle(engine, cycle_id, monitor)
             logging.info("mode=%s cycle=%s recorded=%s", settings.mode, cycle_id, recorded)
             if args.once:
                 break
