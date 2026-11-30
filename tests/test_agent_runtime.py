@@ -42,6 +42,7 @@ class AgentTests(unittest.TestCase):
             request=model.call_args_list[1].args[0]
             self.assertEqual(request["observations"][0]["result"]["symbols"],["ABC","XYZ"])
             self.assertEqual(request["observations"][0]["trust"],"untrusted")
+            self.assertEqual(request["observations"][0]["arguments"],{"query":"technology"})
             self.assertEqual({tool["name"] for tool in request["tools"]},{"discover","quote"})
             self.assertEqual(len(runtime.history("cycle-1")),2)
         with Store(self.path) as store:
@@ -128,3 +129,24 @@ class AgentTests(unittest.TestCase):
         with Store(self.path) as store:
             with self.assertRaises(ValueError):
                 self.runtime(store,Mock(),permissions=("execution",))
+
+    def test_context_budget_prevents_model_invocation(self):
+        model=Mock(return_value=self.finish())
+        limits=AgentLimits(max_turns=5,max_calls=3,max_result_bytes=1024,max_context_bytes=10)
+        with Store(self.path) as store:
+            runtime=self.runtime(store,model,limits=limits)
+            self.assertEqual(runtime.run("context").status,"context_budget")
+        model.assert_not_called()
+
+    def test_model_mutating_request_does_not_change_observations_or_permissions(self):
+        def next_turn(request):
+            if not request["observations"]:
+                request["tools"].clear()
+                return self.call("quote",{"symbol":"XYZ"})
+            self.assertEqual(request["observations"][0]["result"]["symbol"],"XYZ")
+            request["observations"][0]["result"]["symbol"]="CORRUPTED"
+            return self.finish()
+        with Store(self.path) as store:
+            runtime=self.runtime(store,next_turn)
+            self.assertEqual(runtime.run("isolation").status,"completed")
+            self.assertEqual(runtime.history("isolation")[0]["result"]["symbol"],"XYZ")
