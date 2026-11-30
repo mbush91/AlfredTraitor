@@ -17,6 +17,32 @@ Transport = Callable[[str, str, dict[str, str], dict | None], Any]
 class BrokerError(RuntimeError):
     """A sanitized brokerage or transport failure."""
 
+class BrokerHTTPError(BrokerError):
+    """HTTP failure carrying only a status and a known provider error code."""
+
+    def __init__(self, status, provider_code=None):
+        super().__init__(f"Broker returned HTTP {status}")
+        self.status = status
+        self.provider_code = provider_code
+
+_OPENAI_ERROR_CODES = frozenset({
+    "invalid_api_key", "model_not_found", "insufficient_quota",
+    "credit_balance_exhausted", "rate_limit_exceeded", "slow_down",
+    "invalid_request_error", "unsupported_parameter", "unsupported_value",
+    "billing_hard_limit_reached",
+})
+
+def _safe_openai_error_code(exc):
+    # Never retain or print raw response data; accept only known static codes.
+    try:
+        payload = exc.read(16385)
+        if len(payload) > 16384:
+            return None
+        code = json.loads(payload).get("error", {}).get("code")
+        return code if isinstance(code, str) and code in _OPENAI_ERROR_CODES else None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -31,7 +57,9 @@ def http_transport(method, url, headers, body):
                 raise BrokerError("Broker response exceeds size limit")
             return json.loads(payload) if payload else None
     except HTTPError as exc:
-        raise BrokerError(f"Broker returned HTTP {exc.code}") from None
+        code = (_safe_openai_error_code(exc)
+                if url == "https://api.openai.com/v1/responses" else None)
+        raise BrokerHTTPError(exc.code, code) from None
     except (URLError, OSError, ValueError):
         raise BrokerError("Broker request failed or returned invalid JSON") from None
 
