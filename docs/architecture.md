@@ -21,4 +21,4 @@ Learning: store evidence, decisions, rejected proposals, simulated/actual fill o
 4. Learning, replay and performance evaluation (#4).
 5. Deployment readiness and guarded live mode (#5).
 
-The current scheduler only records HOLD decisions; no actual orders are submitted. Optional paper monitoring now captures read-only portfolio snapshots; live mutations are blocked. Reconciliation of local order intents and risk-gated submission remain outstanding. See [requirements](requirements.md) and [brokerage](brokerage.md).
+The current scheduler only records HOLD decisions; no actual orders are submitted. Optional paper monitoring now captures read-only portfolio snapshots; live mutations are blocked. The paper intent journal now persists client IDs and reconciles outstanding orders by ID on new monitored cycles; ambiguous or inconsistent states fail closed. Deterministic risk checks, submission gateway, and stronger startup/recovery guarantees remain outstanding. See [requirements](requirements.md) and [brokerage](brokerage.md).
