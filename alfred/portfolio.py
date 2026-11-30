@@ -5,6 +5,7 @@ from hashlib import sha256
 from alfred.alpaca import BrokerError
 from alfred.engine import Decision
 from alfred.store import AccountMismatch
+from alfred.order_journal import OrderJournal, ReconciliationError
 
 class SnapshotError(ValueError):
     """Invalid or incomplete broker snapshot; do not use for decisions."""
@@ -111,5 +112,9 @@ def run_monitored_cycle(engine, cycle_id, monitor=None):
             monitor.capture(cycle_id)
         except (BrokerError, SnapshotError):
             return Decision("", "HOLD", "Brokerage snapshot unavailable or invalid")
+        try:
+            OrderJournal(monitor.store).reconcile(monitor.broker)
+        except ReconciliationError:
+            return Decision("", "HOLD", "Order reconciliation unresolved; execution blocked")
         return Decision("", "HOLD", "Portfolio snapshot captured; research and execution are not configured")
     return engine.run_cycle(cycle_id,decide)
