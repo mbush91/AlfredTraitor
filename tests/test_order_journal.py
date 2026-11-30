@@ -7,6 +7,9 @@ from unittest.mock import Mock
 from alfred.alpaca import BrokerHTTPError
 from alfred.order_journal import OrderJournal, ReconciliationError
 from alfred.store import Store
+from alfred.config import Settings
+from alfred.engine import Engine
+from alfred.portfolio import PortfolioMonitor, run_monitored_cycle
 
 
 class OrderJournalTests(unittest.TestCase):
@@ -26,7 +29,7 @@ class OrderJournalTests(unittest.TestCase):
     def order(self, **changes):
         return dict(id="broker-1", client_order_id="intent-1", symbol="ABC",
                     side="buy", type="limit", qty="2", limit_price="10",
-                    status="partially_filled", filled_qty="1", **{}) | changes
+                    status="partially_filled", filled_qty="1") | changes
 
     def register(self, journal):
         return journal.register("intent-1", "ABC", "buy", "2", "10")
@@ -126,3 +129,18 @@ class OrderJournalTests(unittest.TestCase):
             with self.assertRaises(ReconciliationError):
                 journal.reconcile(self.broker)
             self.assertEqual(journal.history()[1]["status"], "unconfirmed")
+
+    def test_monitored_cycle_records_hold_when_lookup_is_unresolved(self):
+        self.broker.account.return_value.update(status="ACTIVE", cash="1000",
+            equity="1000", buying_power="1000", trading_blocked=False)
+        self.broker.positions.return_value = []
+        self.broker.open_orders.return_value = []
+        self.broker.order_by_client_id.side_effect = BrokerHTTPError(404)
+        with Store(self.path) as store:
+            self.register(OrderJournal(store))
+            run_monitored_cycle(Engine(Settings.from_env({}), store), "new-cycle",
+                                PortfolioMonitor(self.broker, store))
+            self.assertEqual(store.history()[0]["action"], "HOLD")
+            self.assertIn("reconciliation", store.history()[0]["rationale"])
+            self.assertEqual(OrderJournal(store).history()[0]["status"], "unconfirmed")
+            self.broker.submit_limit_order.assert_not_called()
