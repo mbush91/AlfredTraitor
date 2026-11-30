@@ -3,7 +3,7 @@
 Containerized trading research and simulation platform, developed through tests-first PRs.
 
 ## Current scope
-The first foundation runs scheduled HOLD cycles and persists an audit trail in SQLite. The engine can record synthetic BUY/SELL intentions supplied by tests, but does not fill orders, access real market data, call AI models or connect to a broker. Live mode fails closed. See [architecture](docs/architecture.md).
+The first foundation runs scheduled HOLD cycles and persists an audit trail in SQLite. The engine can record synthetic BUY/SELL intentions supplied by tests, but does not fill orders, access real market data, call AI models or connect to a broker. A standalone Alpaca adapter supports paper order methods and account/portfolio reads but is not yet wired into the scheduler. Live mode fails closed. See [architecture](docs/architecture.md), [first-release requirements](docs/requirements.md), and [brokerage](docs/brokerage.md).
 
 ## Run
 ```sh

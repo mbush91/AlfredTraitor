@@ -10,16 +10,15 @@ Research agents ingest timestamped price/volume bars, SEC filings, earnings rele
 
 A portfolio agent evaluates positions and candidate opportunities. A separate deterministic policy validates exposure, liquidity, capital, drawdown, quote freshness, market sessions, order types, and buying power. Default HOLD on bad data, model errors, stale prices or policy rejection. No broker secrets in research components.
 
-Test mode should support historical replay, simulated fills and broker sandbox with separate credentials and endpoints. Live mode is a future capability, disabled in this release; require explicit operator authorization, independently enforced risk limits, persistent order IDs, reconciliation, and emergency disablement before implementing real-money submission. No unrestricted agent access to brokerage tools.
+Test mode will use Alpaca paper trading with separate credentials and endpoints; historical replay is a separate evaluation mode. Guarded live execution is a first-release requirement, disabled in this foundation; require explicit operator authorization, independently enforced risk limits, persistent order IDs, reconciliation, and emergency disablement before implementing real-money submission. No unrestricted agent access to brokerage tools.
 
 Learning: store evidence, decisions, rejected proposals, simulated/actual fill outcomes, subsequent returns, fees, slippage, risk and model costs. Evaluate using time-ordered walk-forward validation and out-of-sample tests; record hypotheses and promote only versioned strategies that pass defined criteria. Never allow an agent to silently rewrite risk policies or production code.
 
-## Delivery slices
-1. Configuration, durable decision journal, cycle scheduling, Docker, CI (current). No model calls, real market data or fills.
-2. Market data adapters with source timestamps, SEC reports/news ingestion, replay fixtures and schema migrations.
-3. Model provider abstraction and validated research proposals, evidence retrieval and cost controls.
-4. Paper portfolio, realistic fills, positions, P&L, transaction costs, risk controls and restart reconciliation.
-5. Backtest/walk-forward evaluation, knowledge retrieval, post-trade learning and operational dashboards/alerts.
-6. Broker adapter evaluation and separate guarded live-execution readiness review.
+## First-release delivery slices
+1. Configuration, durable decision journal, scheduling, Docker, CI and isolated Alpaca adapter (PR #1).
+2. Brokerage reconciliation and risk-gated paper execution (#2).
+3. Market data, research, model proposals and durable evidence (#3).
+4. Learning, replay and performance evaluation (#4).
+5. Deployment readiness and guarded live mode (#5).
 
-No actual trading is performed by the current release. The model setting is currently recorded for future integration; it does not invoke an AI.
+The current scheduler only records HOLD decisions; no actual orders are submitted. The Alpaca adapter is not wired into the scheduler and its live mutations are blocked. See [requirements](requirements.md) and [brokerage](brokerage.md).
