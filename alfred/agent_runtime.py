@@ -157,13 +157,13 @@ class AgentRuntime:
                 (cycle_id,call_id,sequence,tool,_json(args),_now()))
             return row.rowcount == 1
 
-    def _observe(self, cycle_id, call_id, tool, status, result):
+    def _observe(self, cycle_id, call_id, tool, status, result, arguments):
         encoded = _json(result)
         with self.db:
             self.db.execute("""UPDATE agent_calls SET status=?,result_json=?
                 WHERE cycle_id=? AND call_id=? AND status='started'""",
                 (status,encoded,cycle_id,call_id))
-        return {"id":call_id,"tool":tool,"status":status,"result":result,"trust":"untrusted"}
+        return {"id":call_id,"tool":tool,"status":status,"result":result,"arguments":arguments,"trust":"untrusted"}
 
     def run(self, cycle_id):
         if not isinstance(cycle_id,str) or not 0 < len(cycle_id) <= 256:
@@ -228,5 +228,8 @@ class AgentRuntime:
                         result = json.loads(_json(result))
                 except Exception:
                     status,result = "tool_error",None
-            observations.append(self._observe(cycle_id,cid,name,status,result))
+            observations.append(self._observe(cycle_id,cid,name,status,result,
+                args if spec is not None and spec.capability in self.permissions
+                and set(args)==set(spec.arguments)
+                and all(schema.valid(args[k]) for k,schema in spec.arguments.items()) else {}))
         return self._finish(cycle_id,"turn_budget")
