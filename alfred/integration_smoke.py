@@ -1,7 +1,7 @@
 """Opt-in, bounded connectivity checks; never called by ordinary PR tests."""
 import argparse
 import os
-from alfred.alpaca import AlpacaClient, AlpacaConfig, http_transport
+from alfred.alpaca import AlpacaClient, AlpacaConfig, BrokerHTTPError, http_transport
 
 CI_MODEL = "gpt-6-luna"
 
@@ -17,13 +17,27 @@ def check_openai(env, transport=http_transport):
             {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
             {"model": CI_MODEL, "input": "Reply with OK.", "reasoning": {"effort": "none"},
              "max_output_tokens": 32, "store": False})
-        if result.get("status") != "completed" or not any(
-            part.get("type") == "output_text" and part.get("text", "").strip().upper() == "OK"
+    except BrokerHTTPError as exc:
+        # Only print the numeric HTTP status and statically allowlisted code.
+        detail = f"HTTP {exc.status}"
+        if exc.provider_code:
+            detail += f" ({exc.provider_code})"
+        raise SmokeError(f"OpenAI connectivity check failed: {detail}; no fallback or retry attempted") from None
+    except Exception:
+        raise SmokeError("OpenAI connectivity check failed: transport or JSON error; no fallback or retry attempted") from None
+    try:
+        if result.get("status") != "completed":
+            raise SmokeError("OpenAI response did not complete; no fallback or retry attempted")
+        if not any(
+            part.get("type") == "output_text" and isinstance(part.get("text"), str)
+            and part["text"].strip()
             for item in result.get("output", []) if item.get("type") == "message"
             for part in item.get("content", [])):
-            raise ValueError("Unexpected response")
-    except Exception:
-        raise SmokeError("OpenAI connectivity check failed; no fallback or retry attempted") from None
+            raise SmokeError("OpenAI response contained no usable text; no fallback or retry attempted")
+    except SmokeError:
+        raise
+    except (AttributeError, TypeError, KeyError):
+        raise SmokeError("OpenAI response format invalid; no fallback or retry attempted") from None
 
 def check_alpaca(env, transport=http_transport):
     try:
