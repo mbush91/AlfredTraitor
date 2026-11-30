@@ -9,6 +9,7 @@ class Settings:
     interval_seconds: int
     model: str
     database_path: Path
+    monitor_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -28,4 +29,7 @@ class Settings:
         path = env.get("DATABASE_PATH", "data/alfred.db").strip()
         if not path:
             raise ValueError("DATABASE_PATH must not be empty")
-        return cls(mode, interval, model, Path(path))
+        monitor = env.get("ALPACA_MONITOR_ENABLED", "false")
+        if monitor not in ("true", "false"):
+            raise ValueError("ALPACA_MONITOR_ENABLED must be true or false")
+        return cls(mode, interval, model, Path(path), monitor == "true")
