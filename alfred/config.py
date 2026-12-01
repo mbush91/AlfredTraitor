@@ -10,6 +10,7 @@ class Settings:
     model: str
     database_path: Path
     monitor_enabled: bool = False
+    agent_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -32,4 +33,9 @@ class Settings:
         monitor = env.get("ALPACA_MONITOR_ENABLED", "false")
         if monitor not in ("true", "false"):
             raise ValueError("ALPACA_MONITOR_ENABLED must be true or false")
-        return cls(mode, interval, model, Path(path), monitor == "true")
+        agent = env.get("AI_AGENT_ENABLED", "false")
+        if agent not in ("true", "false"):
+            raise ValueError("AI_AGENT_ENABLED must be true or false")
+        if agent == "true" and model == "disabled":
+            raise ValueError("AI_AGENT_ENABLED requires an explicit AI_MODEL")
+        return cls(mode, interval, model, Path(path), monitor == "true", agent == "true")
