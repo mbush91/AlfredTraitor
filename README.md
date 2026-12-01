@@ -3,7 +3,7 @@
 Containerized trading research and simulation platform, developed through tests-first PRs.
 
 ## Current scope
-The default service runs scheduled HOLD cycles and persists an audit trail in SQLite. Optional paper portfolio monitoring captures account, positions and open orders. Explicitly enabled AI research uses the OpenAI adapter and read-only Alpaca tools on each scheduled cycle. The scheduler never submits orders. Live mode fails closed. See [architecture](docs/architecture.md), [first-release requirements](docs/requirements.md), and [brokerage](docs/brokerage.md).
+The default service runs scheduled HOLD cycles and persists an audit trail in SQLite. Optional paper portfolio monitoring captures account, positions and open orders. Explicitly enabled AI research uses the OpenAI adapter and read-only Alpaca tools on each scheduled cycle. The scheduler submits paper orders only when separately authorized and independently risk-approved. Live mode fails closed. See [architecture](docs/architecture.md), [first-release requirements](docs/requirements.md), and [brokerage](docs/brokerage.md).
 
 ## Run
 ```sh
@@ -20,7 +20,11 @@ Set `ALPACA_MONITOR_ENABLED=true` and supply paper credentials in the local .env
 
 ## Scheduled AI research
 
-Set `AI_AGENT_ENABLED=true`, choose a compatible Responses API model in `AI_MODEL`, provide the OpenAI and Alpaca paper credentials, and fill in all AI token, pricing, reasoning and per-cycle budget settings in .env.example. Verify current model pricing and compatibility before enabling. Recreate the container. The agent chooses its own research calls (equity discovery, quotes, bars and portfolio snapshots) and records results and its final summary in SQLite. No orders are submitted or cancelled. Optional ALPACA_MONITOR_ENABLED remains an independent snapshot/reconciliation path; it does not authorize or control research calls. Research uses the IEX feed by default. Missing configuration fails at startup; provider failures are recorded without logging raw model output. A fresh adapter is created for each new cycle; a restart does not retry an already reserved cycle. Per-cycle estimates are not aggregate billing caps; set an external provider limit as well.
+Set `AI_AGENT_ENABLED=true`, choose a compatible Responses API model in `AI_MODEL`, provide the OpenAI and Alpaca paper credentials, and fill in all AI token, pricing, reasoning and per-cycle budget settings in .env.example. Verify current model pricing and compatibility before enabling. Recreate the container. The agent chooses its own research calls (equity discovery, quotes, bars and portfolio snapshots) and records results and its final summary in SQLite. By default no orders are submitted or cancelled. Optional ALPACA_MONITOR_ENABLED remains an independent snapshot/reconciliation path; it does not authorize or control research calls. Research uses the IEX feed by default. Missing configuration fails at startup; provider failures are recorded without logging raw model output. A fresh adapter is created for each new cycle; a restart does not retry an already reserved cycle. Per-cycle estimates are not aggregate billing caps; set an external provider limit as well.
+
+## Optional autonomous paper execution
+
+Only with a dedicated paper account, set `PAPER_EXECUTION_ENABLED=true` in addition to `AI_AGENT_ENABLED=true` and configure every `RISK_*` setting in .env.example. Invalid or incomplete authorization fails at startup. Choose an absolute persistent kill-switch path such as `/data/paper-halt` (inside the container). Creating that file blocks subsequent submissions; for example `docker compose exec alfred touch /data/paper-halt`. Remove the file only after reviewing unresolved orders and explicitly deciding to resume. The file is checked before submission, not a cancellation command. Whole-share US equity day limit orders only; no live orders, replacement, cancellation or short selling via the agent. The gateway conservatively permits no new orders while open or unresolved intents exist. See [brokerage](docs/brokerage.md) for constraints, emergency handling and recovery. Real paper execution and model compatibility have not been verified by CI.
 
 ## Tests
 ```sh

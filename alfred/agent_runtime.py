@@ -1,4 +1,4 @@
-"""Model-directed tool runtime. No broker mutation handlers are supported yet."""
+"""Model-directed tool runtime with separately authorized paper execution."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -6,7 +6,7 @@ import re
 from types import MappingProxyType
 
 
-_CAPABILITIES = frozenset({"research", "portfolio_read", "memory_read", "analysis"})
+_CAPABILITIES = frozenset({"research", "portfolio_read", "memory_read", "analysis", "paper_execution"})
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -219,9 +219,14 @@ class AgentRuntime:
             if not self._reserve(cycle_id,cid,turn,name,args if status=="ok" else {}):
                 return self._finish(cycle_id,"duplicate_call")
             result = None
+            dispatched_write = status == "ok" and spec.capability == "paper_execution"
             if status == "ok":
                 try:
-                    result = spec.handler(**args)
+                    if spec.capability == "paper_execution":
+                        # Trusted identity comes from the reserved call, not model arguments.
+                        result = spec.handler(cycle_id, cid, **args)
+                    else:
+                        result = spec.handler(**args)
                     if _size(result)>self.limits.max_result_bytes:
                         status,result = "result_too_large",None
                     else:
@@ -232,4 +237,7 @@ class AgentRuntime:
                 args if spec is not None and spec.capability in self.permissions
                 and set(args)==set(spec.arguments)
                 and all(schema.valid(args[k]) for k,schema in spec.arguments.items()) else {}))
+            if dispatched_write and (status != "ok" or not isinstance(result, dict)
+                    or result.get("status") not in ("denied", "duplicate", "acknowledged")):
+                return self._finish(cycle_id,"execution_uncertain")
         return self._finish(cycle_id,"turn_budget")

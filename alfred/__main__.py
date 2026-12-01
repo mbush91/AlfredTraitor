@@ -31,7 +31,8 @@ def main():
         if settings.agent_enabled:
             model_settings = OpenAISettings.from_env()
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
-                                   model_settings.model, lambda: OpenAIAgent(model_settings))
+                                   model_settings.model, lambda: OpenAIAgent(model_settings),
+                                   risk_settings=settings.risk_settings)
         while not stop.is_set():
             now = int(time.time())
             interval = settings.interval_seconds
