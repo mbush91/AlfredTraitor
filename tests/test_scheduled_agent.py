@@ -1,0 +1,89 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from alfred.config import Settings
+from alfred.alpaca import AlpacaConfig
+from alfred.store import Store
+from alfred.scheduled_agent import ScheduledAgent
+
+
+class ScheduledAgentTests(unittest.TestCase):
+    def test_opt_in_is_explicit(self):
+        self.assertFalse(Settings.from_env({}).agent_enabled)
+        self.assertFalse(Settings.from_env({"AI_MODEL":"example"}).agent_enabled)
+        self.assertTrue(Settings.from_env({"AI_AGENT_ENABLED":"true","AI_MODEL":"example"}).agent_enabled)
+        for env in ({"AI_AGENT_ENABLED":"yes"},
+                    {"AI_AGENT_ENABLED":"true"},
+                    {"AI_AGENT_ENABLED":"true","TRADING_MODE":"live","AI_MODEL":"example"}):
+            with self.subTest(env=env), self.assertRaises(ValueError):
+                Settings.from_env(env)
+
+    def test_agent_runs_model_selected_tools_and_resets_budget_per_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(Path(tmp)/"db") as store:
+            broker = Mock()
+            market = Mock()
+            broker.config = market.config = AlpacaConfig("test","paper-key","paper-secret")
+            market.quote.return_value = {"source":"fixture","ask":"10"}
+            first = Mock(side_effect=[
+                {"type":"tool","id":"quote1","name":"latest_quote","arguments":{"symbol":"ABC"}},
+                {"type":"finish","summary":"Research complete"}])
+            second = Mock(return_value={"type":"finish","summary":"No opportunities"})
+            factory = Mock(side_effect=[first,second])
+            agent = ScheduledAgent(store,broker,market,"fixture",factory)
+            self.assertEqual(agent.run("one").status,"completed")
+            self.assertEqual(agent.run("one").status,"already_started")
+            self.assertEqual(agent.run("two").status,"completed")
+            self.assertEqual(factory.call_count,2)
+            market.quote.assert_called_once_with(symbol="ABC")
+            self.assertEqual(first.call_args.args[0]["observations"][0]["result"]["ask"],"10")
+            names = {t["name"] for t in first.call_args.args[0]["tools"]}
+            self.assertEqual(names,{"discover_assets","latest_quote","historical_bars","portfolio_snapshot"})
+            broker.submit_limit_order.assert_not_called()
+            broker.cancel_order.assert_not_called()
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM agent_cycles").fetchone()[0],2)
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM agent_calls").fetchone()[0],1)
+            restarted = ScheduledAgent(store,broker,market,"fixture",factory)
+            self.assertEqual(restarted.run("one").status,"already_started")
+            self.assertEqual(factory.call_count,2)
+
+    def test_model_failure_is_durable_and_never_retried_for_same_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(Path(tmp)/"db") as store:
+            broker = Mock()
+            market = Mock()
+            broker.config = market.config = AlpacaConfig("test","paper-key","paper-secret")
+            model = Mock(side_effect=RuntimeError("sensitive error"))
+            factory = Mock(return_value=model)
+            agent = ScheduledAgent(store,broker,market,"fixture",factory)
+            self.assertEqual(agent.run("one").status,"model_error")
+            self.assertEqual(agent.run("one").status,"already_started")
+            model.assert_called_once()
+            row = store.connection.execute("SELECT status,summary FROM agent_cycles").fetchone()
+            self.assertEqual(tuple(row),("model_error",""))
+
+    def test_cli_default_does_not_initialize_paid_adapter(self):
+        from alfred.__main__ import main
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {
+            "DATABASE_PATH":str(Path(tmp)/"db")}, clear=True), patch("sys.argv", ["alfred","--once"]), \
+                patch("alfred.__main__.OpenAISettings.from_env") as config:
+            main()
+            config.assert_not_called()
+
+    def test_cli_opt_in_runs_agent(self):
+        from alfred.__main__ import main
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {
+            "DATABASE_PATH":str(Path(tmp)/"db"),"AI_AGENT_ENABLED":"true",
+            "AI_MODEL":"fixture","OPENAI_API_KEY":"fake","ALPACA_PAPER_KEY":"fake",
+            "ALPACA_PAPER_SECRET":"fake","AI_MAX_INPUT_TOKENS":"1000",
+            "AI_MAX_OUTPUT_TOKENS":"64","AI_CYCLE_BUDGET_USD":"0.01",
+            "AI_INPUT_USD_PER_MTOK":"1","AI_OUTPUT_USD_PER_MTOK":"1",
+            "AI_REASONING_EFFORT":"none"}, clear=True), patch("sys.argv", ["alfred","--once"]), \
+                patch("alfred.__main__.OpenAIAgent") as adapter:
+            adapter.return_value.return_value = {"type":"finish","summary":"done"}
+            main()
+            adapter.assert_called_once()
+            adapter.return_value.assert_called_once()
+            with Store(Path(tmp)/"db") as store:
+                row = store.connection.execute("SELECT status,summary FROM agent_cycles").fetchone()
+                self.assertEqual(tuple(row),("completed","done"))

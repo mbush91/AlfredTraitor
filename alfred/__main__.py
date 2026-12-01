@@ -8,6 +8,9 @@ from alfred.engine import Engine
 from alfred.alpaca import AlpacaClient, AlpacaConfig
 from alfred.portfolio import PortfolioMonitor, run_monitored_cycle
 from alfred.store import Store
+from alfred.market_tools import MarketData
+from alfred.openai_agent import OpenAIAgent, OpenAISettings
+from alfred.scheduled_agent import ScheduledAgent
 
 def main():
     parser = argparse.ArgumentParser()
@@ -20,14 +23,25 @@ def main():
         signal.signal(sig, lambda *_: stop.set())
     with Store(settings.database_path) as store:
         engine = Engine(settings, store)
-        monitor = (PortfolioMonitor(AlpacaClient(AlpacaConfig.from_env()), store)
-                   if settings.monitor_enabled else None)
+        broker_config = (AlpacaConfig.from_env()
+                         if settings.monitor_enabled or settings.agent_enabled else None)
+        broker = AlpacaClient(broker_config) if broker_config is not None else None
+        monitor = PortfolioMonitor(broker, store) if settings.monitor_enabled else None
+        agent = None
+        if settings.agent_enabled:
+            model_settings = OpenAISettings.from_env()
+            agent = ScheduledAgent(store, broker, MarketData(broker_config),
+                                   model_settings.model, lambda: OpenAIAgent(model_settings))
         while not stop.is_set():
             now = int(time.time())
             interval = settings.interval_seconds
             cycle_id = f"scheduled:{interval}:{now // interval}"
-            recorded = run_monitored_cycle(engine, cycle_id, monitor)
-            logging.info("mode=%s cycle=%s recorded=%s", settings.mode, cycle_id, recorded)
+            if agent is None or monitor is not None:
+                recorded = run_monitored_cycle(engine, cycle_id, monitor)
+                logging.info("mode=%s cycle=%s recorded=%s", settings.mode, cycle_id, recorded)
+            if agent is not None and not stop.is_set():
+                result = agent.run(cycle_id)
+                logging.info("mode=%s cycle=%s agent_status=%s", settings.mode, cycle_id, result.status)
             if args.once:
                 break
             stop.wait(max(0, ((now // interval) + 1) * interval - time.time()))
