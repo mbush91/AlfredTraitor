@@ -81,7 +81,7 @@ class OrderJournal:
             "SELECT * FROM paper_order_intents ORDER BY created_at, client_order_id")]
 
     def pending(self):
-        return [row for row in self.history() if row["status"] not in _TERMINAL]
+        return [row for row in self.history() if row["status"] not in _TERMINAL and row["status"] != "not_submitted"]
 
     def _validate(self, row, raw):
         if not isinstance(raw, dict):
@@ -108,6 +108,38 @@ class OrderJournal:
                 (status == "partially_filled" and not 0 < fill < qty)):
             raise ReconciliationError("Invalid or regressed broker fill quantity")
         return order_id, status, raw["filled_qty"]
+
+    def mark_not_submitted(self, client_order_id):
+        """Only the locked gateway may call this before any broker request."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("""UPDATE paper_order_intents
+                SET status='not_submitted', updated_at=?
+                WHERE client_order_id=? AND identity_hash=?
+                  AND status='unconfirmed' AND broker_order_id IS NULL""",
+                (_now(), client_order_id, self._identity()))
+            if row.rowcount != 1:
+                raise ReconciliationError("Cannot close unattempted intent")
+
+    def acknowledge(self, client_order_id, raw):
+        """Persist a matching response to one submission; never retry a write."""
+        try:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                row = self.db.execute(
+                    "SELECT * FROM paper_order_intents WHERE client_order_id=?",
+                    (client_order_id,)).fetchone()
+                if (row is None or row["identity_hash"] != self._identity()
+                        or row["status"] != "unconfirmed" or row["broker_order_id"] is not None):
+                    raise ReconciliationError("Unexpected acknowledgment state")
+                order_id, status, fill = self._validate(row, raw)
+                self.db.execute("""UPDATE paper_order_intents
+                    SET broker_order_id=?, status=?, filled_qty=?, updated_at=?
+                    WHERE client_order_id=?""",
+                    (order_id,status,fill,_now(),client_order_id))
+                return status
+        except sqlite3.IntegrityError:
+            raise ReconciliationError("Duplicate broker order ID") from None
 
     def reconcile(self, broker):
         """Refresh nonterminal intents by client ID; any uncertainty fails closed."""
