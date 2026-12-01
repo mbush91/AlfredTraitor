@@ -36,7 +36,7 @@ class ScheduledAgentTests(unittest.TestCase):
             self.assertEqual(agent.run("one").status,"already_started")
             self.assertEqual(agent.run("two").status,"completed")
             self.assertEqual(factory.call_count,2)
-            market.quote.assert_called_once_with("ABC")
+            market.quote.assert_called_once_with(symbol="ABC")
             self.assertEqual(first.call_args.args[0]["observations"][0]["result"]["ask"],"10")
             names = {t["name"] for t in first.call_args.args[0]["tools"]}
             self.assertEqual(names,{"discover_assets","latest_quote","historical_bars","portfolio_snapshot"})
