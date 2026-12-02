@@ -43,3 +43,7 @@ With the same SEC_USER_AGENT setting, the agent can also retrieve exact US-GAAP 
 ## Financial news research
 
 The scheduled agent can request recent ticker-specific or market-wide financial news through the existing Alpaca data API. No new API key is required; access, delay and permitted use depend on the account and provider terms. The journal retains bounded headlines and summaries, source links and creation/update times, not full articles. Verify data licensing before enabling AI research. News is untrusted evidence and does not bypass independent risk checks.
+
+## Technical analysis
+
+The agent may compute moving averages, RSI, MACD, per-bar return volatility and volume ratios from completed raw historical bars. It chooses symbols, intervals and lookbacks; indicators do not prescribe a strategy or authorize trades. Incomplete pages are rejected and insufficient history is explicit.
