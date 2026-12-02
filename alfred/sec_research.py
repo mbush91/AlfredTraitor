@@ -1,5 +1,6 @@
 """Bounded, read-only public SEC EDGAR filing discovery."""
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import json
 import re
 import time
@@ -11,6 +12,24 @@ _SUBMISSIONS = "https://data.sec.gov/submissions/CIK"
 _FORMS = frozenset(form + suffix for form in ("10-K", "10-Q", "8-K", "20-F", "6-K")
                    for suffix in ("", "/A"))
 _MAX_BYTES = 8 * 1024 * 1024
+# Exact standard concepts only. Never silently substitute a different accounting metric.
+_DURATION = {
+    "RevenueFromContractWithCustomerExcludingAssessedTax": "USD",
+    "Revenues": "USD", "SalesRevenueNet": "USD", "NetIncomeLoss": "USD",
+    "OperatingIncomeLoss": "USD", "GrossProfit": "USD",
+    "EarningsPerShareDiluted": "USD/shares",
+    "NetCashProvidedByUsedInOperatingActivities": "USD",
+    "NetCashProvidedByUsedInInvestingActivities": "USD",
+    "NetCashProvidedByUsedInFinancingActivities": "USD",
+    "PaymentsToAcquirePropertyPlantAndEquipment": "USD",
+}
+_INSTANT = {
+    "Assets": "USD", "Liabilities": "USD", "StockholdersEquity": "USD",
+    "CashAndCashEquivalentsAtCarryingValue": "USD", "LongTermDebtCurrent": "USD",
+    "LongTermDebtNoncurrent": "USD", "LongTermDebt": "USD", "ShortTermBorrowings": "USD",
+}
+_FACT_FORMS = {"10-K", "10-K/A", "10-Q", "10-Q/A"}
+_CONCEPT_URL = "https://data.sec.gov/api/xbrl/companyconcept/CIK"
 
 
 class SecError(ValueError):
@@ -59,21 +78,25 @@ class SecResearch:
             raise SecError("Invalid SEC response")
         return value
 
+    def _resolve_cik(self, symbol):
+        mapping = self._get(_TICKERS)
+        if len(mapping) > 100000:
+            raise SecError("SEC ticker map exceeds limit")
+        # SEC uses hyphens for some share classes (e.g. BRK-B).
+        ticker = symbol.replace(".", "-")
+        matches = [row["cik_str"] for row in mapping.values()
+                   if isinstance(row, dict) and row.get("ticker") == ticker]
+        if len(matches) != 1 or type(matches[0]) is not int or not 1 <= matches[0] <= 9999999999:
+            raise SecError("SEC ticker not uniquely mapped")
+        return str(matches[0]).zfill(10)
+
     def recent_filings(self, symbol, limit):
         if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,15}", symbol)
                 or type(limit) is not int or not 1 <= limit <= 8):
             raise SecError("Invalid SEC filing request")
         try:
-            mapping = self._get(_TICKERS)
-            if len(mapping) > 100000:
-                raise SecError("SEC ticker map exceeds limit")
-            # SEC uses hyphens for some share classes (e.g. BRK-B).
+            cik = self._resolve_cik(symbol)
             ticker = symbol.replace(".", "-")
-            matches = [row["cik_str"] for row in mapping.values()
-                       if isinstance(row, dict) and row.get("ticker") == ticker]
-            if len(matches) != 1 or type(matches[0]) is not int or not 1 <= matches[0] <= 9999999999:
-                raise SecError("SEC ticker not uniquely mapped")
-            cik = str(matches[0]).zfill(10)
             source_url = _SUBMISSIONS + cik + ".json"
             data = self._get(source_url)
             if str(data["cik"]).zfill(10) != cik or not isinstance(data["tickers"], list) or ticker not in data["tickers"]:
@@ -120,3 +143,86 @@ class SecResearch:
                     "filings": [row[1] for row in rows[:limit]]}
         except Exception:
             raise SecError("SEC filing discovery unavailable or invalid") from None
+
+    def financial_facts(self, symbol, concept, period, limit):
+        """Return exact as-filed facts for one concept and comparable duration."""
+        if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,15}", symbol)
+                or not isinstance(concept, str) or not isinstance(period, str)
+                or not ((concept in _DURATION and period in ("quarter", "annual"))
+                        or (concept in _INSTANT and period == "instant"))
+                or type(limit) is not int or not 1 <= limit <= 4):
+            raise SecError("Invalid SEC financial fact request")
+        try:
+            cik = self._resolve_cik(symbol)
+            unit = (_INSTANT if period == "instant" else _DURATION)[concept]
+            url = _CONCEPT_URL + cik + "/us-gaap/" + concept + ".json"
+            data = self._get(url)
+            if (str(data["cik"]).zfill(10) != cik or data["taxonomy"] != "us-gaap"
+                    or data["tag"] != concept or not isinstance(data["units"], dict)):
+                raise SecError("SEC concept mismatch")
+            raw = data["units"].get(unit, [])
+            if not isinstance(raw, list) or len(raw) > 20000:
+                raise SecError("Invalid SEC fact list")
+            now = self._now()
+            if now.tzinfo is None:
+                raise SecError("Missing retrieval timezone")
+            # SEC facts supply filing dates, not acceptance times. Conservatively
+            # exclude the entire current US Eastern day, rather than assuming midnight availability.
+            from zoneinfo import ZoneInfo
+            cutoff = now.astimezone(ZoneInfo("America/New_York")).date()
+            versions = {}
+            for fact in raw:
+                if not isinstance(fact, dict):
+                    raise SecError("Invalid SEC fact")
+                if fact.get("form") not in _FACT_FORMS:
+                    continue
+                filed, end = _date(fact["filed"]), _date(fact["end"])
+                if end > filed:
+                    raise SecError("Invalid SEC reporting dates")
+                if filed >= cutoff:
+                    continue
+                start = fact.get("start")
+                if period == "instant":
+                    if start is not None:
+                        continue
+                else:
+                    if start is None:
+                        continue
+                    days = (end - _date(start)).days + 1
+                    if days <= 0:
+                        raise SecError("Invalid SEC reporting interval")
+                    low, high = (61, 121) if period == "quarter" else (335, 395)
+                    if not low <= days <= high:
+                        continue
+                accession = fact["accn"]
+                value = fact["val"]
+                if (not isinstance(accession, str) or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
+                        or type(value) not in (int, float)):
+                    raise SecError("Invalid SEC fact value or accession")
+                number = Decimal(str(value))
+                if not number.is_finite() or abs(number) > Decimal("1e18"):
+                    raise SecError("Invalid SEC fact magnitude")
+                key = (start, fact["end"], fact["filed"])
+                row = {"start": start, "end": fact["end"], "filed": fact["filed"],
+                       "value": str(number), "form": fact["form"],
+                       "accession_number": accession}
+                previous = versions.get(key)
+                if previous is not None:
+                    if Decimal(previous["value"]) != number:
+                        raise SecError("Conflicting facts for same period and filing date")
+                    if previous["accession_number"] >= accession:
+                        continue
+                versions[key] = row
+            latest = {}
+            for (start, end, filed), row in versions.items():
+                key = (start, end)
+                if key not in latest or filed > latest[key]["filed"]:
+                    latest[key] = row
+            rows = sorted(latest.values(), key=lambda row: (row["end"], row["start"] or ""), reverse=True)
+            return {"source": "sec_edgar", "source_url": url, "symbol": symbol,
+                    "cik": cik, "taxonomy": "us-gaap", "concept": concept, "unit": unit,
+                    "period": period, "retrieved_at": now.isoformat(),
+                    "filed_before": cutoff.isoformat(), "truncated": len(rows) > limit,
+                    "facts": rows[:limit]}
+        except Exception:
+            raise SecError("SEC financial facts unavailable or invalid") from None

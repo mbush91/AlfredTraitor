@@ -67,6 +67,20 @@ class ScheduledAgent:
                 "by US ticker. Returns source URLs and acceptance dates, not filing content.",
                 "research", {"symbol": Argument("string", 16), "limit": Argument("integer")},
                 sec.recent_filings))
+            self.registry.register(ToolSpec(
+                "sec_financial_facts",
+                "Read up to four exact US-GAAP facts in USD or USD/shares from SEC. "
+                "Use period quarter or annual for RevenueFromContractWithCustomerExcludingAssessedTax, "
+                "Revenues, SalesRevenueNet, NetIncomeLoss, OperatingIncomeLoss, GrossProfit, "
+                "EarningsPerShareDiluted, NetCashProvidedByUsedInOperatingActivities, "
+                "NetCashProvidedByUsedInInvestingActivities, NetCashProvidedByUsedInFinancingActivities, "
+                "PaymentsToAcquirePropertyPlantAndEquipment; use instant for Assets, Liabilities, "
+                "StockholdersEquity, CashAndCashEquivalentsAtCarryingValue, LongTermDebtCurrent, "
+                "LongTermDebtNoncurrent, LongTermDebt, ShortTermBorrowings. "
+                "No substitutions, missing is not zero, and cash flow quarters may be unavailable.",
+                "research", {"symbol": Argument("string", 16), "concept": Argument("string", 80),
+                             "period": Argument("string", 8), "limit": Argument("integer")},
+                sec.financial_facts))
         if risk_settings.enabled is True:
             gateway = PaperGateway(store, broker, market, risk_settings, now=now)
 
