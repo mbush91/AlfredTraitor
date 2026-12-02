@@ -1,5 +1,6 @@
 import argparse
 import logging
+import os
 import signal
 import threading
 import time
@@ -11,6 +12,7 @@ from alfred.store import Store
 from alfred.market_tools import MarketData
 from alfred.openai_agent import OpenAIAgent, OpenAISettings
 from alfred.scheduled_agent import ScheduledAgent
+from alfred.sec_research import SecResearch
 
 def main():
     parser = argparse.ArgumentParser()
@@ -30,9 +32,11 @@ def main():
         agent = None
         if settings.agent_enabled:
             model_settings = OpenAISettings.from_env()
+            sec_user_agent = os.environ.get("SEC_USER_AGENT", "")
+            sec = SecResearch(sec_user_agent) if sec_user_agent else None
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
                                    model_settings.model, lambda: OpenAIAgent(model_settings),
-                                   risk_settings=settings.risk_settings)
+                                   risk_settings=settings.risk_settings, sec=sec)
         while not stop.is_set():
             now = int(time.time())
             interval = settings.interval_seconds

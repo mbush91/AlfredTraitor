@@ -33,3 +33,7 @@ python -m alfred --once
 ```
 
 GitHub Actions runs tests and a container smoke test on PRs. Never expose brokerage credentials to CI.
+
+## Optional SEC filing discovery
+
+Set `SEC_USER_AGENT` to your application name and valid contact email (for example, `AlfredTraitor ops@example.com`, replacing the email) in the local .env, with AI research enabled. The agent may discover recent SEC filings by ticker; it receives metadata and source links, not financial statement contents. No SEC API key is needed. Leave blank to disable. See architecture for access limits and limitations.

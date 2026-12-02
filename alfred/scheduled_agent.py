@@ -45,7 +45,7 @@ def _recent_cycle_summaries(store, limit):
 
 class ScheduledAgent:
     def __init__(self, store, broker, market, model_name, model_factory,
-                 risk_settings=RiskSettings(), now=_now):
+                 risk_settings=RiskSettings(), now=_now, sec=None):
         if not isinstance(risk_settings, RiskSettings):
             raise ValueError("Risk settings required")
         self.store = store
@@ -60,6 +60,13 @@ class ScheduledAgent:
             "memory_read", {"limit": Argument("integer")},
             lambda limit: _recent_cycle_summaries(store, limit)))
         self.permissions = ("research", "portfolio_read", "memory_read")
+        if sec is not None:
+            self.registry.register(ToolSpec(
+                "recent_sec_filings",
+                "Find up to eight recent SEC 10-K, 10-Q, 8-K, 20-F, 6-K or amended filings "
+                "by US ticker. Returns source URLs and acceptance dates, not filing content.",
+                "research", {"symbol": Argument("string", 16), "limit": Argument("integer")},
+                sec.recent_filings))
         if risk_settings.enabled is True:
             gateway = PaperGateway(store, broker, market, risk_settings, now=now)
 
