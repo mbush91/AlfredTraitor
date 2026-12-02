@@ -111,6 +111,17 @@ class ScheduledAgent:
                 {"symbol": Argument("string", 16), "side": Argument("string", 4),
                  "qty": Argument("string", 21), "limit_price": Argument("string", 21)},
                 submit))
+            def cancel(cycle_id, call_id, client_order_id):
+                # Runtime identity is reserved by AgentRuntime; target ownership
+                # and broker ID are independently resolved in the gateway.
+                return dict(asdict(gateway.cancel(client_order_id)), client_order_id=client_order_id)
+
+            self.registry.register(ToolSpec(
+                "cancel_paper_order",
+                "Request cancellation of a locally owned paper limit order by its client_order_id. "
+                "Broker status pending_cancel is not terminal; filled may indicate a fill race. "
+                "Never retry uncertain cancellations; observe broker state. No external orders.",
+                "paper_execution", {"client_order_id": Argument("string",48)}, cancel))
             self.permissions += ("paper_execution",)
 
     def run(self, cycle_id):
