@@ -112,3 +112,24 @@ class NewsTests(unittest.TestCase):
             row=store.connection.execute("SELECT result_json FROM agent_calls WHERE call_id='news'").fetchone()
             self.assertEqual(json.loads(row[0])["articles"][0]["id"],123)
             broker.submit_limit_order.assert_not_called()
+
+
+    def test_empty_optional_text_and_older_revised_article(self):
+        # Provider sorts by update time; creation may precede the query window.
+        article=dict(self.article,created_at="2026-11-30T12:00:00Z",
+                     summary="",source="")
+        self.transport.return_value={"news":[article],"next_page_token":None}
+        row=self.market.news("ABC",self.start,self.end,1)["articles"][0]
+        self.assertEqual(row["summary"],"")
+        self.assertEqual(row["source"],"")
+        self.assertEqual(row["created_at"],article["created_at"])
+
+    def test_provider_order_and_pagination_are_not_silently_corrected(self):
+        newer=dict(self.article,id=124,updated_at="2026-12-02T12:00:00Z")
+        for response in ({"news":[self.article,newer],"next_page_token":None},
+                         {"news":[self.article]},
+                         {"news":[self.article],"next_page_token":""},
+                         {"news":[self.article],"next_page_token":42}):
+            self.transport.return_value=response
+            with self.assertRaises(MarketError):
+                self.market.news("ABC",self.start,self.end,3)
