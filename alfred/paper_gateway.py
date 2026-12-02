@@ -204,11 +204,14 @@ class PaperGateway:
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", client_order_id)):
             return SubmissionResult("denied", "invalid_intent")
         reserved = False
+        previously_attempted = False
         try:
             with SubmissionLock(self.store):
                 row = self._owned_order(client_order_id)
                 if row is None:
                     return SubmissionResult("denied", "unknown_intent")
+                prior = self._cancel_attempt(client_order_id)
+                previously_attempted = prior is not None and prior["status"] != "not_attempted"
                 self._verify_cancel_account(row)
                 self.journal.reconcile(self.broker)
                 row = self._owned_order(client_order_id)
@@ -253,4 +256,6 @@ class PaperGateway:
                     # A durable started reservation is also a non-retryable attempt.
                     pass
                 return SubmissionResult("uncertain", "cancel_unconfirmed")
+            if previously_attempted:
+                return SubmissionResult("uncertain", "cancel_evidence_unavailable")
             return SubmissionResult("denied", "cancel_evidence_unavailable")
