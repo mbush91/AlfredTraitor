@@ -140,3 +140,22 @@ class CancellationTests(unittest.TestCase):
         self.broker.cancel_order.assert_called_once_with("broker-1")
         disabled=ScheduledAgent(self.store,self.broker,self.market,"fixture",lambda:model)
         self.assertNotIn("cancel_paper_order",disabled.registry.snapshot())
+
+
+    def test_kill_switch_between_reservation_and_request_prevents_delete(self):
+        reserve=self.gateway._reserve_cancel
+        def halt_after_reserve(row):
+            reserve(row)
+            self.halt.touch()
+        self.gateway._reserve_cancel=halt_after_reserve
+        self.assertEqual(self.gateway.cancel("owned").code,"kill_switch")
+        self.assertEqual(self.cancellation()["status"],"not_attempted")
+        self.halt.unlink()
+        self.assertEqual(self.make_gateway().cancel("owned").code,"cancel_previously_blocked")
+        self.broker.cancel_order.assert_not_called()
+
+    def test_unchanged_readback_and_later_unavailable_lookup_remain_uncertain(self):
+        self.assertEqual(self.gateway.cancel("owned").status,"uncertain")
+        self.broker.order_by_client_id.side_effect=BrokerError("private")
+        self.assertEqual(self.make_gateway().cancel("owned").status,"uncertain")
+        self.broker.cancel_order.assert_called_once_with("broker-1")
