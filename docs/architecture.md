@@ -67,3 +67,10 @@ Default runtime limits are eight turns, six calls, 8 KiB per observation and 64 
 ### Authorized agent execution
 
 The scheduled agent registers a paper-only limit order tool under a narrowly scoped paper_execution capability only with explicit operator authorization and validated RiskSettings. The runtime injects the already-reserved cycle/call identity for this capability; the provider cannot set identifiers or risk context. The tool maps the identity to a stable client order ID and invokes the independent gateway. The model may research and replan on policy denials; uncertainty stops the current cycle. The gateway handles fresh evidence, account binding, lock, intent and acknowledgment independently of model output. Live execution and other order-management actions remain disabled. Earlier descriptions of read-only scheduling refer to preceding slices.
+
+
+### Read-only cross-cycle memory
+
+The scheduled agent now exposes `recent_cycle_summaries(limit)` under the existing memory_read capability. It reads the existing SQLite agent journal, including terminal failures, ordered by finish time and cycle ID descending. Active and interrupted cycles without a terminal timestamp are excluded. The result includes source, cycle ID, model, status, start/finish timestamps and up to 256 characters of each summary; truncation is explicit. The requested limit is 1–5, and the serialized result is capped at 6000 bytes; fewer rows may be returned. No extra network request, database write (beyond normal tool journaling), credentials, or execution capability is introduced.
+
+Prior summaries are untrusted model output, not proof of market conditions, execution, fills, returns or authorization. They do not replace fresh broker evidence or deterministic risk checks. This is bounded historical retrieval, not a validated learning or strategy-promotion system. Keep the protected database dedicated to one deployment/paper account; summaries can contain sensitive historical research, and enabling the existing AI agent allows it to send requested memory to the configured model provider. Raw historical tool results and outcome attribution remain future work.
