@@ -39,7 +39,7 @@ class ScheduledAgentTests(unittest.TestCase):
             market.quote.assert_called_once_with(symbol="ABC")
             self.assertEqual(first.call_args.args[0]["observations"][0]["result"]["ask"],"10")
             names = {t["name"] for t in first.call_args.args[0]["tools"]}
-            self.assertEqual(names,{"discover_assets","latest_quote","historical_bars","portfolio_snapshot"})
+            self.assertEqual(names,{"discover_assets","latest_quote","historical_bars","portfolio_snapshot","recent_cycle_summaries"})
             broker.submit_limit_order.assert_not_called()
             broker.cancel_order.assert_not_called()
             self.assertEqual(store.connection.execute("SELECT count(*) FROM agent_cycles").fetchone()[0],2)
@@ -87,3 +87,67 @@ class ScheduledAgentTests(unittest.TestCase):
             with Store(Path(tmp)/"db") as store:
                 row = store.connection.execute("SELECT status,summary FROM agent_cycles").fetchone()
                 self.assertEqual(tuple(row),("completed","done"))
+
+
+    def test_cycle_memory_survives_restart_and_excludes_unfinished_cycles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"db"
+            broker, market = Mock(), Mock()
+            broker.config = market.config = AlpacaConfig("test","key","secret")
+            with Store(path) as store:
+                for cycle, summary in (("first","old evidence"),("second","new evidence")):
+                    agent = ScheduledAgent(store,broker,market,"fixture",
+                        lambda: lambda request: {"type":"finish","summary":summary})
+                    self.assertEqual(agent.run(cycle).status,"completed")
+                with store.connection:
+                    store.connection.execute(
+                        "UPDATE agent_cycles SET finished_at=? WHERE cycle_id=?",
+                        ("2026-01-01T00:00:00+00:00","first"))
+                    store.connection.execute(
+                        "UPDATE agent_cycles SET finished_at=? WHERE cycle_id=?",
+                        ("2026-01-02T00:00:00+00:00","second"))
+                    store.connection.execute(
+                        "INSERT INTO agent_cycles VALUES (?,?,?,?,?,?)",
+                        ("interrupted","fixture","running","","2026-01-03",None))
+            with Store(path) as store:
+                model = Mock(side_effect=[
+                    {"type":"tool","id":"memory","name":"recent_cycle_summaries",
+                     "arguments":{"limit":5}},
+                    {"type":"finish","summary":"reviewed"}])
+                agent = ScheduledAgent(store,broker,market,"fixture",lambda:model)
+                self.assertEqual(agent.run("current").status,"completed")
+                observation = model.call_args.args[0]["observations"][0]
+                self.assertEqual(observation["trust"],"untrusted")
+                self.assertEqual(observation["status"],"ok")
+                result = observation["result"]
+                self.assertEqual(result["source"],"agent_journal")
+                self.assertEqual([c["cycle_id"] for c in result["cycles"]],["second","first"])
+                self.assertEqual(result["cycles"][0]["summary"],"new evidence")
+                self.assertEqual(result["cycles"][0]["model"],"fixture")
+                self.assertFalse(result["truncated"])
+                broker.submit_limit_order.assert_not_called()
+
+    def test_cycle_memory_bounds_empty_results_and_invalid_limits(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(Path(tmp)/"db") as store:
+            broker, market = Mock(), Mock()
+            broker.config = market.config = AlpacaConfig("test","key","secret")
+            def call(cid, limit):
+                return {"type":"tool","id":cid,"name":"recent_cycle_summaries",
+                        "arguments":{"limit":limit}}
+            first = Mock(side_effect=[call("empty",5),
+                {"type":"finish","summary":"😀"*2048}])
+            self.assertEqual(ScheduledAgent(store,broker,market,"fixture",
+                lambda:first).run("first").status,"completed")
+            self.assertEqual(first.call_args.args[0]["observations"][0]["result"]["cycles"],[])
+            second = Mock(side_effect=[call("invalid",0),call("oversized",6),
+                call("bounded",1),{"type":"finish","summary":"done"}])
+            self.assertEqual(ScheduledAgent(store,broker,market,"fixture",
+                lambda:second).run("second").status,"completed")
+            observations = second.call_args.args[0]["observations"]
+            self.assertEqual([o["status"] for o in observations],
+                             ["tool_error","tool_error","ok"])
+            result = observations[2]["result"]
+            self.assertEqual(len(result["cycles"]),1)
+            self.assertTrue(result["cycles"][0]["summary_truncated"])
+            self.assertLessEqual(len(result["cycles"][0]["summary"]),256)
+            broker.submit_limit_order.assert_not_called()
