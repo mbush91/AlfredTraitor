@@ -40,4 +40,12 @@ Set `SEC_USER_AGENT` to your application name and valid contact email (for examp
 
 With the same SEC_USER_AGENT setting, the agent can also retrieve exact US-GAAP financial facts (revenue, earnings, cash flow, balance sheet and debt components), including reporting periods and source provenance. Coverage varies by issuer and concept; missing data is not zero.
 
+## Financial news research
+
+The scheduled agent can request recent ticker-specific or market-wide financial news through the existing Alpaca data API. No new API key is required; access, delay and permitted use depend on the account and provider terms. The journal retains bounded headlines and summaries, source links and creation/update times, not full articles. Verify data licensing before enabling AI research. News is untrusted evidence and does not bypass independent risk checks.
+
+## Technical analysis
+
+The agent may compute moving averages, RSI, MACD, per-bar return volatility and volume ratios from completed raw historical bars. It chooses symbols, intervals and lookbacks; indicators do not prescribe a strategy or authorize trades. Incomplete pages are rejected and insufficient history is explicit.
+
 When paper execution is explicitly enabled, the agent may also request cancellation of its own journaled paper limit orders. Cancellation is a single durable attempt with broker readback, not proof of a terminal canceled state. The existing kill switch blocks all automated writes. No automatic replacement or live trading is enabled.

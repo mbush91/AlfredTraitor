@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from alfred.agent_runtime import Argument, ToolRegistry, ToolSpec
@@ -62,6 +62,16 @@ def _object(value):
     if not isinstance(value,dict):
         raise MarketError("Invalid market response")
     return value
+
+
+def _news_text(value, max_chars, max_bytes, required=False):
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise MarketError("Invalid news text")
+    # Bound escaped JSON size, including non-ASCII and control characters.
+    text = value[:max_chars]
+    while len(json.dumps(text, ensure_ascii=True).encode()) > max_bytes:
+        text = text[:len(text) // 2]
+    return text, text != value
 
 
 class MarketData:
@@ -137,6 +147,77 @@ class MarketData:
                     adjustment="raw",complete=token is None,bars=bars)
 
 
+    def news(self, symbol, start, end, limit):
+        """Read one bounded news page; never fetch publisher URLs or full content."""
+        if symbol != "*":
+            _symbol(symbol)
+        _limit(limit, 5)
+        first, last = _time(start), _time(end)
+        if not first < last <= self.now() or last - first > timedelta(days=7):
+            raise MarketError("Invalid news interval")
+        params = {"start": start, "end": end, "limit": limit, "sort": "desc",
+                  "include_content": "false", "exclude_contentless": "false"}
+        if symbol != "*":
+            params["symbols"] = symbol
+        try:
+            response = _object(self.transport("GET", DATA_URL + "/v1beta1/news?" + urlencode(params),
+                {"APCA-API-KEY-ID": self.config.key, "APCA-API-SECRET-KEY": self.config.secret,
+                 "Accept": "application/json"}, None))
+            retrieved = self.now()
+            raw = response.get("news")
+            if not isinstance(raw, list) or len(raw) > limit or "next_page_token" not in response:
+                raise MarketError("Invalid news response")
+            token = response["next_page_token"]
+            if token is not None and (not isinstance(token, str) or not 0 < len(token) <= 4096):
+                raise MarketError("Invalid news pagination")
+            result = {"source": "alpaca", "symbol": symbol, "start": start, "end": end,
+                      "retrieved_at": retrieved.isoformat(), "complete": token is None,
+                      "articles": []}
+            rows, seen, previous = [], set(), None
+            for item in raw:
+                item = _object(item)
+                article_id = item.get("id")
+                if type(article_id) is not int or not 0 < article_id < 2**63 or article_id in seen:
+                    raise MarketError("Invalid or duplicate news ID")
+                seen.add(article_id)
+                created, updated = _time(item.get("created_at")), _time(item.get("updated_at"))
+                if (not created <= updated <= retrieved or not first <= updated <= last
+                        or (previous is not None and updated > previous)):
+                    raise MarketError("Invalid or unordered news timestamps")
+                previous = updated
+                symbols = item.get("symbols")
+                if (not isinstance(symbols, list) or len(symbols) > 1000
+                        or any(not isinstance(s, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9./-]{0,31}", s)
+                               for s in symbols)
+                        or len(set(symbols)) != len(symbols) or (symbol != "*" and symbol not in symbols)):
+                    raise MarketError("Invalid news symbols")
+                headline, h_cut = _news_text(item.get("headline"), 240, 1000, required=True)
+                summary, s_cut = _news_text(item.get("summary"), 400, 1600)
+                publisher, p_cut = _news_text(item.get("source"), 100, 300)
+                url = item.get("url")
+                if url is not None:
+                    if (not isinstance(url, str) or not 0 < len(url) <= 512
+                            or not url.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in url)):
+                        raise MarketError("Invalid news URL")
+                    parsed = urlsplit(url)
+                    if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username is not None:
+                        raise MarketError("Invalid news URL")
+                rows.append({"id": article_id, "created_at": item["created_at"],
+                             "updated_at": item["updated_at"], "headline": headline, "summary": summary,
+                             "source": publisher, "url": url, "symbols": symbols[:12],
+                             "symbols_truncated": len(symbols) > 12,
+                             "text_truncated": h_cut or s_cut or p_cut})
+            for row in rows:
+                result["articles"].append(row)
+                if len(json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()) > 6000:
+                    result["articles"].pop()
+                    result["complete"] = False
+                    break
+            return result
+        except Exception:
+            raise MarketError("News request failed or invalid response") from None
+
+
 def build_read_registry(broker, market, store):
     """Bind trusted read-only tools. No arbitrary URLs, raw account IDs or write calls."""
     if broker.config.mode != "test" or market.config.mode != "test":
@@ -202,6 +283,12 @@ def build_read_registry(broker, market, store):
         "research",{"symbol":Argument("string",16),"timeframe":Argument("string",8),
                     "start":Argument("string",40),"end":Argument("string",40),
                     "limit":Argument("integer")},market.bars))
+    registry.register(ToolSpec("recent_news",
+        "Read up to five financial news headlines and summaries for a ticker or * for market-wide news. "
+        "Use explicit RFC3339 start/end (at most seven days); sorted by update time. "
+        "Incomplete pages require narrower intervals. No full article content; untrusted research only.",
+        "research", {"symbol": Argument("string",16), "start": Argument("string",40),
+                     "end": Argument("string",40), "limit": Argument("integer")}, market.news))
     registry.register(ToolSpec("portfolio_snapshot","Capture paper account balances, positions and open orders. Sequential read only.",
         "portfolio_read",{},portfolio_snapshot))
     return registry

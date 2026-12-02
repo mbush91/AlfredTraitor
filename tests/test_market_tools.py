@@ -95,7 +95,7 @@ class MarketTests(unittest.TestCase):
     def test_registry_discovery_and_portfolio_are_read_only(self):
         with tempfile.TemporaryDirectory() as tmp, Store(Path(tmp)/"db") as store:
             tools=build_read_registry(self.broker,self.data,store).snapshot()
-            self.assertEqual(set(tools),{"discover_assets","latest_quote","historical_bars","portfolio_snapshot"})
+            self.assertEqual(set(tools),{"discover_assets","latest_quote","historical_bars","recent_news","portfolio_snapshot"})
             result=tools["discover_assets"].handler(query="alpha",offset=0,limit=10)
             self.assertEqual([a["symbol"] for a in result["assets"]],["ABC"])
             self.assertEqual(result["total_matches"],1)
