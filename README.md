@@ -39,3 +39,5 @@ GitHub Actions runs tests and a container smoke test on PRs. Never expose broker
 Set `SEC_USER_AGENT` to your application name and valid contact email (for example, `AlfredTraitor ops@example.com`, replacing the email) in the local .env, with AI research enabled. The agent may discover recent SEC filings by ticker; it receives metadata and source links, not financial statement contents. No SEC API key is needed. Leave blank to disable. See architecture for access limits and limitations.
 
 With the same SEC_USER_AGENT setting, the agent can also retrieve exact US-GAAP financial facts (revenue, earnings, cash flow, balance sheet and debt components), including reporting periods and source provenance. Coverage varies by issuer and concept; missing data is not zero.
+
+When paper execution is explicitly enabled, the agent may also request cancellation of its own journaled paper limit orders. Cancellation is a single durable attempt with broker readback, not proof of a terminal canceled state. The existing kill switch blocks all automated writes. No automatic replacement or live trading is enabled.

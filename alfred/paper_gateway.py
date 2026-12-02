@@ -1,13 +1,14 @@
-"""Independent, paper-only submission gateway. Not wired to the agent yet."""
+"""Independent, paper-only submission and cancellation gateway."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 import fcntl
 import os
 from pathlib import Path
 import re
 import stat
 
-from alfred.order_journal import OrderJournal
+from alfred.order_journal import OrderJournal, _TERMINAL
 from alfred.risk import OrderProposal, RiskPolicy, RiskSettings, _number, _symbol
 from alfred.risk_context import RiskContextBuilder
 
@@ -69,6 +70,10 @@ class PaperGateway:
         self.context = RiskContextBuilder(store, broker, market, now=now)
         self.journal = OrderJournal(store)
         self.policy = RiskPolicy(settings)
+        with self.store.connection:
+            self.store.connection.execute("""CREATE TABLE IF NOT EXISTS paper_cancel_attempts (
+                client_order_id TEXT PRIMARY KEY, broker_order_id TEXT NOT NULL,
+                status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
 
     def _paper(self):
         return (self.config.mode == "test" and self.broker.config == self.config
@@ -132,3 +137,120 @@ class PaperGateway:
             return SubmissionResult("denied", "writer_busy")
         except Exception:
             return SubmissionResult("uncertain", "submission_unconfirmed") if reserved else SubmissionResult("denied", "storage_or_lock_unavailable")
+
+    def _cancel_gate(self):
+        """Cancellation never authorizes an order; respect the same write stop."""
+        if not self._paper():
+            return "mode"
+        if self.settings.enabled is not True:
+            return "disabled"
+        path = self.settings.kill_switch_path
+        if path is None or not path.is_absolute():
+            return "kill_switch"
+        try:
+            path.parent.stat()
+            path.lstat()
+            return "kill_switch"
+        except FileNotFoundError:
+            if not path.parent.is_dir():
+                return "kill_switch"
+        except OSError:
+            return "kill_switch"
+        return None
+
+    def _owned_order(self, client_order_id):
+        return self.store.connection.execute(
+            "SELECT * FROM paper_order_intents WHERE client_order_id=?",
+            (client_order_id,)).fetchone()
+
+    def _cancel_attempt(self, client_order_id):
+        return self.store.connection.execute(
+            "SELECT * FROM paper_cancel_attempts WHERE client_order_id=?",
+            (client_order_id,)).fetchone()
+
+    def _verify_cancel_account(self, row):
+        account = self.broker.account()
+        account_id = account.get("id") if isinstance(account, dict) else None
+        if (not isinstance(account_id, str) or not 0 < len(account_id) <= 256
+                or sha256(account_id.encode()).hexdigest() != self.journal._identity()
+                or row["identity_hash"] != self.journal._identity()):
+            raise ValueError("Paper account identity mismatch")
+
+    def _reserve_cancel(self, row):
+        now = self.now().isoformat()
+        with self.store.connection:
+            self.store.connection.execute("BEGIN IMMEDIATE")
+            current = self._owned_order(row["client_order_id"])
+            if current is None or dict(current) != dict(row):
+                raise ValueError("Paper order changed")
+            self.store.connection.execute("""INSERT INTO paper_cancel_attempts
+                VALUES (?,?,'started',?,?)""",
+                (row["client_order_id"],row["broker_order_id"],now,now))
+
+    def _finish_cancel(self, client_order_id, status):
+        with self.store.connection:
+            result = self.store.connection.execute("""UPDATE paper_cancel_attempts
+                SET status=?, updated_at=? WHERE client_order_id=? AND status='started'""",
+                (status,self.now().isoformat(),client_order_id))
+            if result.rowcount != 1:
+                raise ValueError("Unexpected cancellation state")
+
+    def cancel(self, client_order_id):
+        """One cancellation attempt for a locally owned order; no automatic retry."""
+        gate = self._cancel_gate()
+        if gate:
+            return SubmissionResult("denied", gate)
+        if (not isinstance(client_order_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", client_order_id)):
+            return SubmissionResult("denied", "invalid_intent")
+        reserved = False
+        try:
+            with SubmissionLock(self.store):
+                row = self._owned_order(client_order_id)
+                if row is None:
+                    return SubmissionResult("denied", "unknown_intent")
+                self._verify_cancel_account(row)
+                self.journal.reconcile(self.broker)
+                row = self._owned_order(client_order_id)
+                attempt = self._cancel_attempt(client_order_id)
+                status = row["status"]
+                if attempt is not None:
+                    if attempt["broker_order_id"] != row["broker_order_id"]:
+                        return SubmissionResult("uncertain", "cancel_identity_mismatch")
+                    if status in _TERMINAL or status == "pending_cancel":
+                        return SubmissionResult("duplicate", "cancel_already_observed", status)
+                    if attempt["status"] == "not_attempted":
+                        return SubmissionResult("denied", "cancel_previously_blocked", status)
+                    return SubmissionResult("uncertain", "cancel_already_attempted", status)
+                if status not in ("new", "accepted", "partially_filled") or not row["broker_order_id"]:
+                    return SubmissionResult("denied", "order_not_cancelable", status)
+                gate = self._cancel_gate()
+                if gate:
+                    return SubmissionResult("denied", gate)
+                self._reserve_cancel(row)
+                reserved = True
+                gate = self._cancel_gate()
+                if gate:
+                    self._finish_cancel(client_order_id, "not_attempted")
+                    return SubmissionResult("denied", gate)
+                # Use only the ID from the validated owned-order journal.
+                # Successful DELETE transport does not prove terminal cancellation.
+                self.broker.cancel_order(row["broker_order_id"])
+                self.journal.reconcile(self.broker)
+                status = self._owned_order(client_order_id)["status"]
+                if status in _TERMINAL or status == "pending_cancel":
+                    self._finish_cancel(client_order_id, "acknowledged")
+                    return SubmissionResult("acknowledged", "cancel_state_observed", status)
+                self._finish_cancel(client_order_id, "uncertain")
+                return SubmissionResult("uncertain", "cancel_unconfirmed", status)
+        except WriterBusy:
+            return SubmissionResult("denied", "writer_busy")
+        except Exception:
+            if reserved:
+                try:
+                    self._finish_cancel(client_order_id, "uncertain")
+                except Exception:
+                    # A durable started reservation is also a non-retryable attempt.
+                    pass
+                return SubmissionResult("uncertain", "cancel_unconfirmed")
+            return SubmissionResult("denied", "cancel_evidence_unavailable")
