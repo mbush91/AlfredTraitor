@@ -7,6 +7,7 @@ import json
 from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway
+from alfred.technical import indicators
 from alfred.risk import OrderProposal, RiskSettings
 
 
@@ -59,7 +60,18 @@ class ScheduledAgent:
             "evidence, a verified fill, or authorization. Use limit between 1 and 5.",
             "memory_read", {"limit": Argument("integer")},
             lambda limit: _recent_cycle_summaries(store, limit)))
-        self.permissions = ("research", "portfolio_read", "memory_read")
+        self.registry.register(ToolSpec(
+            "technical_indicators",
+            "Compute SMA, EMA, Wilder RSI, sample volatility of simple returns, volume ratio "
+            "and standard 12/26/9 MACD from a complete page of up to 100 raw Alpaca bars. "
+            "Use timeframe 1Min, 5Min, 15Min, 1Hour, 1Day or 1Week, RFC3339 start/end and period 2-50. "
+            "Incomplete final bars are excluded; null means insufficient data or undefined ratio. "
+            "Unadjusted prices and session gaps may distort comparisons. Narrow incomplete intervals.",
+            "analysis", {"symbol": Argument("string",16), "timeframe": Argument("string",8),
+                         "start": Argument("string",40), "end": Argument("string",40),
+                         "period": Argument("integer")},
+            lambda **args: indicators(market, **args)))
+        self.permissions = ("research", "portfolio_read", "memory_read", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(
                 "recent_sec_filings",
