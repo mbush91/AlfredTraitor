@@ -49,3 +49,7 @@ The scheduled agent can request recent ticker-specific or market-wide financial 
 The agent may compute moving averages, RSI, MACD, per-bar return volatility and volume ratios from completed raw historical bars. It chooses symbols, intervals and lookbacks; indicators do not prescribe a strategy or authorize trades. Incomplete pages are rejected and insufficient history is explicit.
 
 When paper execution is explicitly enabled, the agent may also request cancellation of its own journaled paper limit orders. Cancellation is a single durable attempt with broker readback, not proof of a terminal canceled state. The existing kill switch blocks all automated writes. No automatic replacement or live trading is enabled.
+
+## Historical paper portfolio analysis
+
+The agent can request a bounded report from the latest persisted paper equity snapshots with observed equity change and sampled maximum drawdown. This does not account for deposits, withdrawals, missed intraperiod peaks/troughs or execution costs separately, and is not a verified strategy return. Enable paper monitoring for consistent scheduled snapshots; research may also capture on demand.

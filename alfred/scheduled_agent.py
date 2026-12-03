@@ -8,6 +8,7 @@ from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway
 from alfred.technical import indicators
+from alfred.performance import portfolio_performance
 from alfred.risk import OrderProposal, RiskSettings
 
 
@@ -71,6 +72,13 @@ class ScheduledAgent:
                          "start": Argument("string",40), "end": Argument("string",40),
                          "period": Argument("integer")},
             lambda **args: indicators(market, **args)))
+        self.registry.register(ToolSpec(
+            "portfolio_performance",
+            "Analyze the latest 2-100 durable paper portfolio equity snapshots. "
+            "Reports observed equity change and sampled drawdown, not cash-flow-adjusted "
+            "investment returns or trade attribution. Missing evidence is null; historical only.",
+            "analysis", {"limit": Argument("integer")},
+            lambda limit: portfolio_performance(store, limit, now=now())))
         self.permissions = ("research", "portfolio_read", "memory_read", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(
