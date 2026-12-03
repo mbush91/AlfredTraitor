@@ -9,6 +9,7 @@ from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway
 from alfred.technical import indicators
 from alfred.performance import portfolio_performance
+from alfred.order_history import paper_order_history
 from alfred.risk import OrderProposal, RiskSettings
 
 
@@ -79,6 +80,14 @@ class ScheduledAgent:
             "investment returns or trade attribution. Missing evidence is null; historical only.",
             "analysis", {"limit": Argument("integer")},
             lambda limit: portfolio_performance(store, limit, now=now())))
+        self.registry.register(ToolSpec(
+            "paper_order_history",
+            "Read up to ten most recently observed owned paper orders, including client IDs, "
+            "last recorded status, filled quantity and cancellation attempt status. "
+            "Historical local evidence only; broker not refreshed. Never infer current order "
+            "state or retry uncertain writes from this report.",
+            "portfolio_read", {"limit": Argument("integer")},
+            lambda limit: paper_order_history(store, limit)))
         self.permissions = ("research", "portfolio_read", "memory_read", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(
