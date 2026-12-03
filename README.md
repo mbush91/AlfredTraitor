@@ -53,3 +53,5 @@ When paper execution is explicitly enabled, the agent may also request cancellat
 ## Historical paper portfolio analysis
 
 The agent can request a bounded report from the latest persisted paper equity snapshots with observed equity change and sampled maximum drawdown. This does not account for deposits, withdrawals, missed intraperiod peaks/troughs or execution costs separately, and is not a verified strategy return. Enable paper monitoring for consistent scheduled snapshots; research may also capture on demand.
+
+The agent can also inspect up to ten previously recorded owned paper orders and cancellation attempts, including partial fills and local client IDs, even with writes disabled. This is historical journal evidence, not a refreshed broker view.
