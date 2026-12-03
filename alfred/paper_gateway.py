@@ -55,6 +55,10 @@ class SubmissionResult:
     broker_status: str | None = None
 
 
+def replacement_client_id(client_order_id):
+    return "at-r-" + sha256(client_order_id.encode("ascii")).hexdigest()[:40]
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -84,6 +88,20 @@ class PaperGateway:
             return SubmissionResult("denied", "mode")
         if self.settings.enabled is not True:
             return SubmissionResult("denied", "disabled")
+        try:
+            with SubmissionLock(self.store):
+                return self._submit_locked(client_order_id, proposal)
+        except WriterBusy:
+            return SubmissionResult("denied", "writer_busy")
+        except Exception:
+            return SubmissionResult("denied", "storage_or_lock_unavailable")
+
+    def _submit_locked(self, client_order_id, proposal):
+        """Caller must hold the shared paper-write lock."""
+        if not self._paper():
+            return SubmissionResult("denied", "mode")
+        if self.settings.enabled is not True:
+            return SubmissionResult("denied", "disabled")
         if not isinstance(client_order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", client_order_id):
             return SubmissionResult("denied", "invalid_intent")
         try:
@@ -98,41 +116,40 @@ class PaperGateway:
 
         reserved = False
         try:
-            with SubmissionLock(self.store):
-                for row in self.journal.history():
-                    if row["client_order_id"] == client_order_id:
-                        identical = (row["symbol"] == proposal.symbol and row["side"] == proposal.side
-                                     and _number(row["qty"]) == qty and _number(row["limit_price"]) == price)
-                        return SubmissionResult("duplicate" if identical else "denied",
-                            "duplicate_intent" if identical else "intent_conflict")
+            for row in self.journal.history():
+                if row["client_order_id"] == client_order_id:
+                    identical = (row["symbol"] == proposal.symbol and row["side"] == proposal.side
+                                 and _number(row["qty"]) == qty and _number(row["limit_price"]) == price)
+                    return SubmissionResult("duplicate" if identical else "denied",
+                        "duplicate_intent" if identical else "intent_conflict")
 
-                try:
-                    evidence = self.context.build(proposal.symbol)
-                except Exception:
-                    return SubmissionResult("denied", "evidence_unavailable")
-                decision = self.policy.evaluate(proposal, evidence, self.now())
-                if not decision.allowed:
-                    return SubmissionResult("denied", decision.code)
-                if not self._paper():
-                    return SubmissionResult("denied", "mode")
-                reserved = self.journal.register(client_order_id, proposal.symbol, proposal.side,
-                                                 proposal.qty, proposal.limit_price)
-                if not reserved:
-                    return SubmissionResult("duplicate", "duplicate_intent")
+            try:
+                evidence = self.context.build(proposal.symbol)
+            except Exception:
+                return SubmissionResult("denied", "evidence_unavailable")
+            decision = self.policy.evaluate(proposal, evidence, self.now())
+            if not decision.allowed:
+                return SubmissionResult("denied", decision.code)
+            if not self._paper():
+                return SubmissionResult("denied", "mode")
+            reserved = self.journal.register(client_order_id, proposal.symbol, proposal.side,
+                                             proposal.qty, proposal.limit_price)
+            if not reserved:
+                return SubmissionResult("duplicate", "duplicate_intent")
 
-                # Recheck authorization, age and emergency stop after the durable
-                # commit. No request has occurred, so a denial may close this ID.
-                decision = self.policy.evaluate(proposal, evidence, self.now())
-                if not decision.allowed or not self._paper():
-                    self.journal.mark_not_submitted(client_order_id)
-                    return SubmissionResult("denied", decision.code if not decision.allowed else "mode")
+            # Recheck authorization, age and emergency stop after the durable
+            # commit. No request has occurred, so a denial may close this ID.
+            decision = self.policy.evaluate(proposal, evidence, self.now())
+            if not decision.allowed or not self._paper():
+                self.journal.mark_not_submitted(client_order_id)
+                return SubmissionResult("denied", decision.code if not decision.allowed else "mode")
 
-                # Exactly one attempt. Any exception or invalid acknowledgment
-                # leaves the reservation unresolved for read-only reconciliation.
-                raw = self.broker.submit_limit_order(proposal.symbol, proposal.side,
-                                                      qty, price, client_order_id)
-                status = self.journal.acknowledge(client_order_id, raw)
-                return SubmissionResult("acknowledged", "broker_acknowledged", status)
+            # Exactly one attempt. Any exception or invalid acknowledgment
+            # leaves the reservation unresolved for read-only reconciliation.
+            raw = self.broker.submit_limit_order(proposal.symbol, proposal.side,
+                                                  qty, price, client_order_id)
+            status = self.journal.acknowledge(client_order_id, raw)
+            return SubmissionResult("acknowledged", "broker_acknowledged", status)
         except WriterBusy:
             return SubmissionResult("denied", "writer_busy")
         except Exception:
@@ -259,3 +276,64 @@ class PaperGateway:
             if previously_attempted:
                 return SubmissionResult("uncertain", "cancel_evidence_unavailable")
             return SubmissionResult("denied", "cancel_evidence_unavailable")
+
+    def replace_canceled(self, client_order_id, limit_price):
+        """Stage one successor for a confirmed canceled order, not an atomic PATCH."""
+        gate = self._cancel_gate()
+        if gate:
+            return SubmissionResult("denied", gate)
+        if (not isinstance(client_order_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", client_order_id)):
+            return SubmissionResult("denied", "invalid_intent")
+        try:
+            price = _number(limit_price)
+        except (ValueError, TypeError, ArithmeticError):
+            return SubmissionResult("denied", "invalid_proposal")
+        uncertain_prior = False
+        try:
+            with SubmissionLock(self.store):
+                old = self._owned_order(client_order_id)
+                if old is None:
+                    return SubmissionResult("denied", "unknown_intent")
+                successor_id = replacement_client_id(client_order_id)
+                prior = self._owned_order(successor_id)
+                uncertain_prior = prior is not None and prior["status"] == "unconfirmed"
+                self._verify_cancel_account(old)
+                if uncertain_prior:
+                    return SubmissionResult("uncertain", "replacement_unconfirmed")
+                if old["status"] not in _TERMINAL and old["status"] != "not_submitted":
+                    self.journal.reconcile(self.broker)
+                    old = self._owned_order(client_order_id)
+                if old["status"] != "canceled" or not old["broker_order_id"]:
+                    return SubmissionResult("denied", "original_not_canceled", old["status"])
+                # Terminal intents are excluded from normal reconciliation. Read
+                # the original again and reject any later status/fill discrepancy.
+                order_id, status, fill = self.journal._validate(
+                    old, self.broker.order_by_client_id(client_order_id))
+                if (order_id != old["broker_order_id"] or status != "canceled"
+                        or _number(fill, zero=True) != _number(old["filled_qty"], zero=True)):
+                    return SubmissionResult("denied", "original_state_changed", status)
+                remainder = _number(old["qty"]) - _number(fill, zero=True)
+                if remainder <= 0 or remainder != remainder.to_integral_value():
+                    return SubmissionResult("denied", "invalid_remaining_quantity")
+                if prior is not None:
+                    if (prior["identity_hash"] != old["identity_hash"]
+                            or prior["symbol"] != old["symbol"] or prior["side"] != old["side"]
+                            or _number(prior["qty"]) != remainder
+                            or _number(prior["limit_price"]) != price):
+                        return SubmissionResult("denied", "replacement_conflict")
+                    return SubmissionResult("duplicate", "replacement_already_reserved", prior["status"])
+                gate = self._cancel_gate()
+                if gate:
+                    return SubmissionResult("denied", gate)
+                # Original has been reconciled before collecting a new snapshot.
+                # The normal submission policy still checks all outstanding
+                # orders, funds, position limits, daily loss, quote age and halt.
+                proposal = OrderProposal(old["symbol"], old["side"], str(int(remainder)), limit_price)
+                return self._submit_locked(successor_id, proposal)
+        except WriterBusy:
+            return SubmissionResult("denied", "writer_busy")
+        except Exception:
+            if uncertain_prior:
+                return SubmissionResult("uncertain", "replacement_unconfirmed")
+            return SubmissionResult("denied", "replacement_evidence_unavailable")

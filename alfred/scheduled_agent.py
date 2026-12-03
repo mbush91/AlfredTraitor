@@ -6,7 +6,7 @@ import json
 
 from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
-from alfred.paper_gateway import PaperGateway
+from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history
@@ -139,6 +139,21 @@ class ScheduledAgent:
                 "Broker status pending_cancel is not terminal; filled may indicate a fill race. "
                 "Never retry uncertain cancellations; observe broker state. No external orders.",
                 "paper_execution", {"client_order_id": Argument("string",48)}, cancel))
+            def replace(cycle_id, call_id, client_order_id, limit_price):
+                result = gateway.replace_canceled(client_order_id, limit_price)
+                successor = (replacement_client_id(client_order_id)
+                             if client_order_id.isascii() else None)
+                return dict(asdict(result), original_client_order_id=client_order_id,
+                            replacement_client_order_id=successor)
+
+            self.registry.register(ToolSpec(
+                "replace_canceled_paper_order",
+                "Submit a new paper day limit order for only the unfilled whole-share remainder "
+                "of a confirmed canceled owned order, at a new USD limit price. First cancel separately; "
+                "pending_cancel or filled is not eligible. Fresh risk checks apply. "
+                "One deterministic successor; never retry uncertainty. No atomic replacement.",
+                "paper_execution", {"client_order_id": Argument("string",48),
+                                    "limit_price": Argument("string",21)}, replace))
             self.permissions += ("paper_execution",)
 
     def run(self, cycle_id):
