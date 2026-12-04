@@ -10,6 +10,7 @@ from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history
+from alfred.research_memory import cycle_research_evidence
 from alfred.risk import OrderProposal, RiskSettings
 
 
@@ -62,6 +63,15 @@ class ScheduledAgent:
             "evidence, a verified fill, or authorization. Use limit between 1 and 5.",
             "memory_read", {"limit": Argument("integer")},
             lambda limit: _recent_cycle_summaries(store, limit)))
+        self.registry.register(ToolSpec(
+            "cycle_research_evidence",
+            "Retrieve up to five successful journaled research observations from an exact "
+            "terminal cycle ID (discover IDs using recent_cycle_summaries). Select an exact research "
+            "tool name or * for all. Results may be omitted due to size; historical untrusted "
+            "evidence only, not current market data or permission to trade.",
+            "memory_read", {"cycle_id": Argument("string", 256), "tool": Argument("string", 64),
+                            "limit": Argument("integer")},
+            lambda **args: cycle_research_evidence(store, **args)))
         self.registry.register(ToolSpec(
             "technical_indicators",
             "Compute SMA, EMA, Wilder RSI, sample volatility of simple returns, volume ratio "
