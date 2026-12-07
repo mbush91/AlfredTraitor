@@ -104,3 +104,45 @@ class ReplayTests(unittest.TestCase):
                 "SELECT result_json FROM agent_calls WHERE call_id='replay'").fetchone()
             self.assertEqual(json.loads(stored[0]), obs["result"])
             broker.submit_limit_order.assert_not_called()
+
+    def holdout(self, **kwargs):
+        from alfred.replay import sma_holdout
+        args = self.args()
+        args.pop("period")
+        args.update(training_bars=6, period_a=2, period_b=3)
+        args.update(kwargs)
+        return sma_holdout(self.market, **args)
+
+    def prepare(self, prices):
+        self.end = self.start + timedelta(minutes=len(prices))
+        self.market.now.return_value = self.end + timedelta(minutes=1)
+        self.set_prices(prices)
+
+    def test_training_selection_is_independent_of_holdout(self):
+        self.prepare([100, 110, 120, 130, 140, 150, 100, 110, 120, 130, 140, 150])
+        first = self.holdout()
+        self.prepare([100, 110, 120, 130, 140, 150, 150, 140, 130, 120, 110, 100])
+        second = self.holdout()
+        self.assertEqual(first["selected_period"], second["selected_period"])
+        self.assertEqual(first["training"], second["training"])
+        self.assertEqual(first["selected_period"], 2)
+        self.assertNotEqual(first["holdout"]["strategy"], second["holdout"]["strategy"])
+        self.assertEqual(first["training"]["bar_count"], 6)
+        self.assertEqual(first["holdout"]["bar_count"], 6)
+        self.assertLess(first["training"]["last_bar_at"], first["holdout"]["first_bar_at"])
+        self.assertEqual(self.market.bars.call_count, 2)
+
+    def test_invalid_split_or_candidates(self):
+        self.prepare([100] * 12)
+        for kw in (dict(training_bars=3), dict(training_bars=9),
+                   dict(period_a=3), dict(period_a=True), dict(training_bars=True)):
+            with self.assertRaises(MarketError):
+                self.holdout(**kw)
+
+    def test_training_tie_uses_smaller_period_and_costs_apply(self):
+        self.prepare([100, 110, 120, 130, 140, 150] * 2)
+        report = self.holdout(period_a=3, period_b=2, cost_bps=100)
+        self.assertEqual(report["selected_period"], 2)
+        self.assertGreater(Decimal(report["holdout"]["strategy"]["transaction_cost"]), 0)
+        self.assertEqual(report["holdout"]["first_simulated_open_at"],
+                         (self.start + timedelta(minutes=9)).isoformat())
