@@ -61,3 +61,7 @@ An explicitly enabled paper agent may reprice a confirmed canceled owned order t
 ## Historical research memory
 
 The agent can inspect recent terminal cycle summaries and retrieve successful historical research observations in bounded pages. `cycle_research_evidence` starts with `after_sequence=-1`; continue using `next_after_sequence` with the same cycle and tool filter until it is null. Individually oversized payloads are explicitly omitted. This is historical evidence, not current market data or execution authorization.
+
+## Historical replay
+
+The agent can optionally evaluate a bounded moving-average long/cash hypothesis against cash and buy-and-hold using completed raw bars, next-open simulated fills, configurable per-side costs and close-sampled drawdown. This is hypothetical analysis only; it does not configure a production trading strategy. See [architecture](docs/architecture.md) for limitations.

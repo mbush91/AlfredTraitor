@@ -8,6 +8,7 @@ from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
+from alfred.replay import sma_replay
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history
 from alfred.research_memory import cycle_research_evidence
@@ -84,6 +85,18 @@ class ScheduledAgent:
                          "start": Argument("string",40), "end": Argument("string",40),
                          "period": Argument("integer")},
             lambda **args: indicators(market, **args)))
+        self.registry.register(ToolSpec(
+            "sma_replay",
+            "Hypothetically evaluate a previous-close-above-SMA long/cash rule versus cash and "
+            "buy-and-hold, using a complete page of up to 100 raw bars. Next-open fills, "
+            "fractional shares, fixed 10000 USD starting capital and forced final-close liquidation. "
+            "Use period 2-50, cost_bps 0-1000 per side, timeframe 1Min, 5Min, 15Min, 1Hour, 1Day "
+            "or 1Week and RFC3339 start/end. This is research, not a validated strategy or live "
+            "execution evidence; raw prices and missing sessions may distort results.",
+            "analysis", {"symbol": Argument("string",16), "timeframe": Argument("string",8),
+                         "start": Argument("string",40), "end": Argument("string",40),
+                         "period": Argument("integer"), "cost_bps": Argument("integer")},
+            lambda **args: sma_replay(market, **args)))
         self.registry.register(ToolSpec(
             "portfolio_performance",
             "Analyze the latest 2-100 durable paper portfolio equity snapshots. "

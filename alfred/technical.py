@@ -56,56 +56,63 @@ def _str(value):
     return None if value is None else str(value)
 
 
-def indicators(market, symbol, timeframe, start, end, period):
+def _completed_bars(market, symbol, timeframe, start, end):
     _symbol(symbol)
-    _limit(period, 50, 2)
     if timeframe not in _DURATIONS:
         raise MarketError("Unsupported technical timeframe")
     first, last = _time(start), _time(end)
     now = market.now()
     if not first < last <= now or last - first > timedelta(days=366):
         raise MarketError("Invalid technical interval")
+    data = market.bars(symbol, timeframe, start, end, 100)
+    if (not isinstance(data, dict) or data.get("complete") is not True
+            or data.get("source") != "alpaca" or data.get("symbol") != symbol
+            or data.get("feed") not in ("iex", "sip")
+            or data.get("currency") != "USD" or data.get("adjustment") != "raw"
+            or data.get("timeframe") != timeframe or data.get("start") != start
+            or data.get("end") != end):
+        raise MarketError("Incomplete or mismatched technical data")
+    retrieved = _time(data["retrieved_at"])
+    if retrieved < last:
+        raise MarketError("Invalid retrieval timestamp")
+    raw = data["bars"]
+    if not isinstance(raw, list) or len(raw) > 100:
+        raise MarketError("Invalid technical bars")
+    rows, closes, volumes = [], [], []
+    previous = None
+    excluded = 0
+    with localcontext() as ctx:
+        ctx.prec = 34
+        for row in raw:
+            if not isinstance(row, dict) or set(row) != {
+                    "timestamp", "open", "high", "low", "close", "volume"}:
+                raise MarketError("Invalid technical bar")
+            stamp = _time(row["timestamp"])
+            if (not first <= stamp <= last or stamp > retrieved
+                    or (previous is not None and stamp <= previous)):
+                raise MarketError("Invalid bar timestamps")
+            previous = stamp
+            o, h, l, c = (_number(row[k], True) for k in ("open", "high", "low", "close"))
+            v = _number(row["volume"], False)
+            if not l <= min(o, c) <= max(o, c) <= h:
+                raise MarketError("Invalid technical OHLC")
+            # Conservative nominal duration, including daily/weekly bars.
+            # Never consume a bar extending beyond the requested end.
+            if stamp + _DURATIONS[timeframe] > last:
+                excluded += 1
+                continue
+            rows.append(row)
+            closes.append(c)
+            volumes.append(v)
+    return data, rows, closes, volumes, excluded
+
+
+def indicators(market, symbol, timeframe, start, end, period):
+    _limit(period, 50, 2)
     try:
-        data = market.bars(symbol, timeframe, start, end, 100)
-        if (not isinstance(data, dict) or data.get("complete") is not True
-                or data.get("source") != "alpaca" or data.get("symbol") != symbol
-                or data.get("feed") not in ("iex", "sip")
-                or data.get("currency") != "USD" or data.get("adjustment") != "raw"
-                or data.get("timeframe") != timeframe or data.get("start") != start
-                or data.get("end") != end):
-            raise MarketError("Incomplete or mismatched technical data")
-        retrieved = _time(data["retrieved_at"])
-        if retrieved < last:
-            raise MarketError("Invalid retrieval timestamp")
-        raw = data["bars"]
-        if not isinstance(raw, list) or len(raw) > 100:
-            raise MarketError("Invalid technical bars")
-        rows, closes, volumes = [], [], []
-        previous = None
-        excluded = 0
+        data, rows, closes, volumes, excluded = _completed_bars(market, symbol, timeframe, start, end)
         with localcontext() as ctx:
             ctx.prec = 34
-            for row in raw:
-                if not isinstance(row, dict) or set(row) != {
-                        "timestamp", "open", "high", "low", "close", "volume"}:
-                    raise MarketError("Invalid technical bar")
-                stamp = _time(row["timestamp"])
-                if (not first <= stamp <= last or stamp > retrieved
-                        or (previous is not None and stamp <= previous)):
-                    raise MarketError("Invalid bar timestamps")
-                previous = stamp
-                o, h, l, c = (_number(row[k], True) for k in ("open", "high", "low", "close"))
-                v = _number(row["volume"], False)
-                if not l <= min(o, c) <= max(o, c) <= h:
-                    raise MarketError("Invalid technical OHLC")
-                # Conservative nominal duration, including daily/weekly bars.
-                # Never consume a bar extending beyond the requested end.
-                if stamp + _DURATIONS[timeframe] > last:
-                    excluded += 1
-                    continue
-                rows.append(row)
-                closes.append(c)
-                volumes.append(v)
             sma = _mean(closes[-period:]) if len(closes) >= period else None
             ema = _ema(closes, period)
             rsi = _rsi(closes, period)
