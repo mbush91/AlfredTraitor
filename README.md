@@ -65,3 +65,7 @@ The agent can inspect recent terminal cycle summaries and retrieve successful hi
 ## Historical replay
 
 The agent can optionally evaluate a bounded moving-average long/cash hypothesis against cash and buy-and-hold using completed raw bars, next-open simulated fills, configurable per-side costs and close-sampled drawdown. This is hypothetical analysis only; it does not configure a production trading strategy. See [architecture](docs/architecture.md) for limitations.
+
+## Strategy hypothesis memory
+
+The scheduled research agent can create and revise named hypotheses with a testable statement and evaluation plan. Versions are retained in SQLite across restarts, with originating model and tool-call provenance. The agent can discover and retrieve them without enabling broker execution. These are unvalidated research notes, not production strategies or permission to change risk controls.
