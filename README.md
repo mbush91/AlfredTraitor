@@ -57,3 +57,7 @@ The agent can request a bounded report from the latest persisted paper equity sn
 The agent can also inspect up to ten previously recorded owned paper orders and cancellation attempts, including partial fills and local client IDs, even with writes disabled. This is historical journal evidence, not a refreshed broker view.
 
 An explicitly enabled paper agent may reprice a confirmed canceled owned order through a separate staged replacement: only its unfilled whole-share remainder can be submitted, and the usual fresh risk checks apply. This is not an atomic broker replacement.
+
+## Historical research memory
+
+The agent can inspect recent terminal cycle summaries and retrieve successful historical research observations in bounded pages. `cycle_research_evidence` starts with `after_sequence=-1`; continue using `next_after_sequence` with the same cycle and tool filter until it is null. Individually oversized payloads are explicitly omitted. This is historical evidence, not current market data or execution authorization.
