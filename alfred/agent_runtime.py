@@ -6,7 +6,7 @@ import re
 from types import MappingProxyType
 
 
-_CAPABILITIES = frozenset({"research", "portfolio_read", "memory_read", "analysis", "paper_execution"})
+_CAPABILITIES = frozenset({"research", "portfolio_read", "memory_read", "memory_write", "analysis", "paper_execution"})
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -222,7 +222,7 @@ class AgentRuntime:
             dispatched_write = status == "ok" and spec.capability == "paper_execution"
             if status == "ok":
                 try:
-                    if spec.capability == "paper_execution":
+                    if spec.capability in ("paper_execution", "memory_write"):
                         # Trusted identity comes from the reserved call, not model arguments.
                         result = spec.handler(cycle_id, cid, **args)
                     else:
