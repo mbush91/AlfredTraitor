@@ -10,7 +10,7 @@ from alfred.technical import _completed_bars, _DURATIONS, _mean
 _INITIAL = Decimal(10000)
 
 
-def _simulate(rows, closes, period, rate, benchmark=False):
+def _simulate(rows, closes, period, rate, benchmark=False, warmup=None):
     cash, units, costs = _INITIAL, Decimal(0), Decimal(0)
     peak, drawdown = _INITIAL, Decimal(0)
     fills = 0
@@ -23,7 +23,7 @@ def _simulate(rows, closes, period, rate, benchmark=False):
         costs += fee
         fills += 1
 
-    for i in range(period, len(rows)):
+    for i in range(period if warmup is None else warmup, len(rows)):
         # The signal consumes only completed bars preceding this bar.
         want_long = benchmark or closes[i-1] > _mean(closes[i-period:i])
         price = Decimal(rows[i]["open"])
@@ -84,3 +84,65 @@ def sma_replay(market, symbol, timeframe, start, end, period, cost_bps):
                                                Decimal(benchmark["return_ratio"]))}
     except Exception:
         raise MarketError("Replay evidence unavailable or invalid") from None
+
+
+def sma_holdout(market, symbol, timeframe, start, end, training_bars,
+                period_a, period_b, cost_bps):
+    """Select on earlier bars only, then evaluate a disjoint later segment."""
+    _limit(training_bars, 99, 1)
+    _limit(period_a, 50, 2)
+    _limit(period_b, 50, 2)
+    _limit(cost_bps, 1000, 0)
+    if period_a == period_b:
+        raise MarketError("Distinct candidate periods required")
+    warmup = max(period_a, period_b)
+    try:
+        data, rows, closes, _, excluded = _completed_bars(
+            market, symbol, timeframe, start, end)
+        if (_time(data["retrieved_at"]) > market.now()
+                or training_bars <= warmup or len(rows) - training_bars <= warmup):
+            raise MarketError("Insufficient or future-dated holdout data")
+        stamps = [_time(row["timestamp"]) for row in rows]
+        if any(a + _DURATIONS[timeframe] > b for a, b in zip(stamps, stamps[1:])):
+            raise MarketError("Overlapping replay bars")
+
+        def segment_metadata(segment):
+            encoded = json.dumps(segment, sort_keys=True, ensure_ascii=True,
+                                 separators=(",", ":"), allow_nan=False).encode()
+            return {"bar_count": len(segment), "first_bar_at": segment[0]["timestamp"],
+                    "last_bar_at": segment[-1]["timestamp"],
+                    "first_simulated_open_at": segment[warmup]["timestamp"],
+                    "bars_sha256": hashlib.sha256(encoded).hexdigest()}
+
+        with localcontext() as ctx:
+            ctx.prec = 34
+            rate = Decimal(cost_bps) / 10000
+            train, train_closes = rows[:training_bars], closes[:training_bars]
+            candidates = [
+                {"period": period, "strategy": _simulate(
+                    train, train_closes, period, rate, warmup=warmup)}
+                for period in sorted((period_a, period_b))
+            ]
+            # Stable tie-break: candidates are sorted by ascending period.
+            selected = max(candidates, key=lambda item: Decimal(
+                item["strategy"]["return_ratio"]))["period"]
+            training = dict(segment_metadata(train), candidates=candidates)
+            held, held_closes = rows[training_bars:], closes[training_bars:]
+            strategy = _simulate(held, held_closes, selected, rate, warmup=warmup)
+            benchmark = _simulate(held, held_closes, selected, rate,
+                                  benchmark=True, warmup=warmup)
+            holdout = dict(segment_metadata(held), strategy=strategy,
+                           buy_and_hold=benchmark,
+                           cash_return_ratio="0",
+                           excess_return_ratio=str(Decimal(strategy["return_ratio"]) -
+                                                   Decimal(benchmark["return_ratio"])))
+            return {"source": "alpaca", "feed": data["feed"], "symbol": symbol,
+                    "currency": "USD", "adjustment": "raw", "timeframe": timeframe,
+                    "start": start, "end": end, "retrieved_at": data["retrieved_at"],
+                    "excluded_partial_bars": excluded, "method_version": 1,
+                    "selection_rule": "max_training_net_return_then_smaller_period",
+                    "warmup_bars_per_segment": warmup, "cost_bps_per_side": cost_bps,
+                    "initial_equity_per_segment": str(_INITIAL),
+                    "selected_period": selected, "training": training, "holdout": holdout}
+    except Exception:
+        raise MarketError("Holdout evidence unavailable or invalid") from None

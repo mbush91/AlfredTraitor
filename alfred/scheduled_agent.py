@@ -8,7 +8,7 @@ from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
-from alfred.replay import sma_replay
+from alfred.replay import sma_replay, sma_holdout
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history
 from alfred.research_memory import cycle_research_evidence
@@ -98,6 +98,19 @@ class ScheduledAgent:
                          "start": Argument("string",40), "end": Argument("string",40),
                          "period": Argument("integer"), "cost_bps": Argument("integer")},
             lambda **args: sma_replay(market, **args)))
+        self.registry.register(ToolSpec(
+            "sma_holdout",
+            "Compare two distinct SMA periods (2-50) on the first training_bars completed bars "
+            "of one complete raw bar page, then evaluate only the training winner on the remaining "
+            "bars against cash and buy-and-hold. Both segments independently warm up using the "
+            "larger period and must have additional bars. Use cost_bps 0-1000 per side, RFC3339 "
+            "start/end, and supported replay timeframe. Repeated selection on the holdout invalidates "
+            "its independence; this is hypothetical research, not strategy approval.",
+            "analysis", {"symbol": Argument("string",16), "timeframe": Argument("string",8),
+                         "start": Argument("string",40), "end": Argument("string",40),
+                         "training_bars": Argument("integer"), "period_a": Argument("integer"),
+                         "period_b": Argument("integer"), "cost_bps": Argument("integer")},
+            lambda **args: sma_holdout(market, **args)))
         self.registry.register(ToolSpec(
             "portfolio_performance",
             "Analyze the latest 2-100 durable paper portfolio equity snapshots. "
