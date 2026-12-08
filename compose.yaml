@@ -31,6 +31,8 @@ services:
       RISK_KILL_SWITCH_PATH: ${RISK_KILL_SWITCH_PATH:-}
     volumes:
       - alfred-data:/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
     read_only: true
     cap_drop: [ALL]
     security_opt:
