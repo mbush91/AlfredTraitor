@@ -15,9 +15,11 @@ authorization, including sudo where required):
 ```sh
 umask 077
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
+# Keep exports outside the source checkout and Docker build context.
+export_dir=$(mktemp -d "$HOME/alfred-backup.XXXXXXXX")
 docker compose exec -T alfred python -m alfred.backup /data/alfred.db "/data/backup-$stamp.db"
-docker compose cp "alfred:/data/backup-$stamp.db" "./backup-$stamp.db"
-chmod 600 "./backup-$stamp.db"
+docker compose cp "alfred:/data/backup-$stamp.db" "$export_dir/backup-$stamp.db"
+chmod 600 "$export_dir/backup-$stamp.db"
 ```
 
 The SQLite online backup API captures a consistent committed snapshot,
