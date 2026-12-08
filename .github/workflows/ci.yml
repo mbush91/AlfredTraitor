@@ -23,3 +23,15 @@ jobs:
           python -m alfred.backup /data/alfred.db /data/backup.db &&
           python -m alfred.backup /data/backup.db /data/recovered.db &&
           test -s /data/recovered.db'
+      - name: Check scheduler heartbeat in restricted container
+        run: |
+          container=$(docker run -d --read-only --volume /data --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m --cap-drop ALL --security-opt no-new-privileges alfredtraitor:ci)
+          trap 'docker rm -fv "$container" >/dev/null' EXIT
+          for i in $(seq 1 15); do
+            if docker exec "$container" python -c 'import json; assert json.load(open("/tmp/alfred-health.json"))["phase"] == "idle"' && docker exec "$container" python -m alfred.health; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1

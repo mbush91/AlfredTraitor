@@ -13,6 +13,7 @@ from alfred.market_tools import MarketData
 from alfred.openai_agent import OpenAIAgent, OpenAISettings
 from alfred.scheduled_agent import ScheduledAgent
 from alfred.sec_research import SecResearch
+from alfred.health import Heartbeat, wait_until
 
 def main():
     parser = argparse.ArgumentParser()
@@ -20,6 +21,8 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
+    heartbeat = Heartbeat(os.environ.get("ALFRED_HEALTH_PATH"))
+    heartbeat.mark("busy")
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
@@ -38,6 +41,7 @@ def main():
                                    model_settings.model, lambda: OpenAIAgent(model_settings),
                                    risk_settings=settings.risk_settings, sec=sec)
         while not stop.is_set():
+            heartbeat.mark("busy")
             now = int(time.time())
             interval = settings.interval_seconds
             cycle_id = f"scheduled:{interval}:{now // interval}"
@@ -49,7 +53,8 @@ def main():
                 logging.info("mode=%s cycle=%s agent_status=%s", settings.mode, cycle_id, result.status)
             if args.once:
                 break
-            stop.wait(max(0, ((now // interval) + 1) * interval - time.time()))
+            wait_until(stop, ((now // interval) + 1) * interval, heartbeat)
+    heartbeat.mark("stopped")
 
 if __name__ == "__main__":
     main()

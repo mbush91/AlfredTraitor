@@ -80,3 +80,31 @@ automated mutations but does not cancel existing broker orders.
 
 Live mode is still rejected. This runbook is not live-mode authorization or
 proof of recovery readiness on a particular host.
+
+## Scheduler liveness
+
+The Docker image checks scheduler progress every 30 seconds, with a 60-second
+startup grace period and three consecutive failures required for an unhealthy
+status. The scheduler publishes a private, atomic heartbeat on the ephemeral
+`/tmp` filesystem (mounted as a restricted tmpfs by Compose). Idle waits
+refresh every 30 seconds; an idle heartbeat older than 90 seconds or an active
+cycle heartbeat older than 15 minutes fails the probe. These are fixed
+operational thresholds, independent of the evaluation interval. A legitimately
+long cycle can be reported unhealthy. The probe makes no network requests,
+does not read portfolio contents and does not change execution permissions.
+
+```sh
+docker compose ps
+docker compose exec -T alfred python -m alfred.health
+docker compose logs --tail=100 alfred
+```
+
+A healthy heartbeat means the scheduler is alive or within its active-cycle
+deadline, not that its latest analysis succeeded or that brokerage state is
+reconciled. Check cycle results separately. Docker's restart policy restarts
+exited containers, not merely unhealthy ones. Alert on unhealthy status using
+the host's monitoring system; do not blindly restart a stalled execution cycle.
+If paper execution was enabled, inspect outstanding orders and reconcile
+ambiguous writes before resuming. The health check neither cancels orders nor
+enforces a cycle deadline. The heartbeat is disabled for local Python runs
+unless an operator supplies a private writable path in ALFRED_HEALTH_PATH.
