@@ -71,3 +71,7 @@ The agent can optionally evaluate a bounded moving-average long/cash hypothesis 
 The scheduled research agent can create and revise named hypotheses with a testable statement and evaluation plan. Versions are retained in SQLite across restarts, with originating model and tool-call provenance. The agent can discover and retrieve them without enabling broker execution. These are unvalidated research notes, not production strategies or permission to change risk controls.
 
 The `sma_holdout` analysis tool also selects between two SMA periods on earlier bars and evaluates only the selected period on a disjoint later segment against passive benchmarks. This is bounded hypothetical research, not proof of future returns or automatic strategy approval.
+
+## Operations
+
+See the [backup and recovery runbook](docs/operations.md) for consistent SQLite exports and isolated recovery drills. Restoring a historical journal does not restore brokerage state; automated execution must remain disabled pending independent reconciliation.
