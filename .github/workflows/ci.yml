@@ -17,3 +17,9 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: docker build -t alfredtraitor:ci .
       - run: docker run --rm alfredtraitor:ci --once
+      - run: >-
+          docker run --rm --entrypoint sh alfredtraitor:ci -c
+          'python -m alfred --once &&
+          python -m alfred.backup /data/alfred.db /data/backup.db &&
+          python -m alfred.backup /data/backup.db /data/recovered.db &&
+          test -s /data/recovered.db'
