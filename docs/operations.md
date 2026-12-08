@@ -1,0 +1,80 @@
+# Paper deployment: backup and recovery
+
+Only one scheduler may run against a dedicated paper account. The SQLite
+database contains research, account snapshots and order journals. Treat all
+copies as confidential. Never commit them, upload them as CI artifacts, or
+store them alongside public files. Back up the local operator configuration
+separately using an encrypted secret store; the database backup is not an
+export of credentials, environment variables or kill-switch files.
+
+## Backup
+
+From the application's Compose directory (use the host's normal Docker
+authorization, including sudo where required):
+
+```sh
+umask 077
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+docker compose exec -T alfred python -m alfred.backup /data/alfred.db "/data/backup-$stamp.db"
+docker compose cp "alfred:/data/backup-$stamp.db" "./backup-$stamp.db"
+chmod 600 "./backup-$stamp.db"
+```
+
+The SQLite online backup API captures a consistent committed snapshot,
+including committed WAL contents. The command verifies database integrity and
+publishes a standalone file without overwriting an existing destination. It
+does not pause the scheduler, invoke providers, or change broker permissions.
+The copy can be behind ongoing writes; record its creation time. Use only a
+trusted, private destination directory on a local filesystem supporting hard
+links and fsync. A busy backup may fail after its copy-phase deadline; retry
+later, not by copying live database files with cp. An interrupted process may
+leave a hidden temporary file; inspect and remove it only after confirming
+no backup process is running.
+
+Copy the export to encrypted, access-controlled storage outside the Docker
+volume, verify the transferred file's checksum and test recovery periodically.
+After confirming the export is safely stored, remove the temporary volume
+copy with a targeted command. Apply your retention policy to exports. Never
+run docker compose down -v as part of routine maintenance.
+
+## Recovery drill / incident recovery
+
+**Do not restore an old database and resume execution.** Orders, fills and
+cancellations after the backup may be missing from its journal; restoring an
+old snapshot cannot undo broker-side actions. Stop the original scheduler and
+disable execution. Inspect and manage outstanding orders through the paper
+broker's independent operator interface. A kill-switch file blocks subsequent
+automated mutations but does not cancel existing broker orders.
+
+1. Preserve the original data volume and database, including sidecars, for
+   investigation. Do not overwrite them or change the original account binding.
+2. Make a private working copy of the backup in a new, empty volume using a
+   separate Compose project name. The backup command can copy a standalone
+   backup to a fresh database. Ensure the container UID 10001 can read the
+   exported file (for example, grant that UID a read ACL on a dedicated staging
+   copy; do not grant public access).
+3. From the original Compose directory, after stopping the old service:
+
+   ```sh
+   docker compose stop alfred
+   # Replace the example path and choose a new, unused project name.
+   docker compose -p alfred-recovery run --rm --no-deps \
+     -v /absolute/private/staging/backup.db:/recovery/backup.db:ro \
+     --entrypoint python alfred -m alfred.backup /recovery/backup.db /data/alfred.db
+   docker compose -p alfred-recovery run --rm --no-deps \
+     -e TRADING_MODE=test -e AI_AGENT_ENABLED=false \
+     -e PAPER_EXECUTION_ENABLED=false -e ALPACA_MONITOR_ENABLED=false alfred --once
+   ```
+
+   The one-off offline cycle verifies the recovered application can open the
+   database; it may append a HOLD record. The fresh volume is separate from the
+   production volume. Never run both schedulers with broker access.
+4. Verify the expected historical cycles, evidence and journals, and verify
+   account identity. Compare all broker orders, positions, fills and cash
+   movements since the backup against the recovered history. Keep automated
+   writes disabled: this release has no automated repair of a lost journal or
+   safe broker-history backfill. Resolve discrepancies before any separate
+   execution-readiness decision. An integrity check alone is not reconciliation.
+
+Live mode is still rejected. This runbook is not live-mode authorization or
+proof of recovery readiness on a particular host.
