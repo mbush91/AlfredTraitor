@@ -4,15 +4,14 @@ import os
 import signal
 import threading
 import time
-from alfred.config import Settings
+from alfred.preflight import DeploymentConfig
 from alfred.engine import Engine
-from alfred.alpaca import AlpacaClient, AlpacaConfig
+from alfred.alpaca import AlpacaClient
 from alfred.portfolio import PortfolioMonitor, run_monitored_cycle
 from alfred.store import Store
 from alfred.market_tools import MarketData
-from alfred.openai_agent import OpenAIAgent, OpenAISettings
+from alfred.openai_agent import OpenAIAgent
 from alfred.scheduled_agent import ScheduledAgent
-from alfred.sec_research import SecResearch
 from alfred.health import Heartbeat, wait_until
 from alfred.scheduler_lock import SchedulerBusy, SchedulerLock
 
@@ -21,16 +20,21 @@ def main():
     parser.add_argument("--once", action="store_true", help="Run one cycle and exit")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    settings = Settings.from_env()
+    try:
+        config = DeploymentConfig.from_env()
+    except (ValueError, TypeError, OverflowError):
+        raise SystemExit("Invalid deployment configuration; run alfred.preflight") from None
+    settings = config.settings
     try:
         lock = SchedulerLock(settings.database_path)
         with lock:
-            run_scheduler(settings, args.once, lock.database)
+            run_scheduler(config, args.once, lock.database)
     except SchedulerBusy:
         raise SystemExit("Scheduler already running for this database") from None
 
 
-def run_scheduler(settings, once, database_path):
+def run_scheduler(config, once, database_path):
+    settings = config.settings
     heartbeat = Heartbeat(os.environ.get("ALFRED_HEALTH_PATH"))
     heartbeat.mark("busy")
     stop = threading.Event()
@@ -38,15 +42,13 @@ def run_scheduler(settings, once, database_path):
         signal.signal(sig, lambda *_: stop.set())
     with Store(database_path) as store:
         engine = Engine(settings, store)
-        broker_config = (AlpacaConfig.from_env()
-                         if settings.monitor_enabled or settings.agent_enabled else None)
+        broker_config = config.broker
         broker = AlpacaClient(broker_config) if broker_config is not None else None
         monitor = PortfolioMonitor(broker, store) if settings.monitor_enabled else None
         agent = None
         if settings.agent_enabled:
-            model_settings = OpenAISettings.from_env()
-            sec_user_agent = os.environ.get("SEC_USER_AGENT", "")
-            sec = SecResearch(sec_user_agent) if sec_user_agent else None
+            model_settings = config.model
+            sec = config.sec
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
                                    model_settings.model, lambda: OpenAIAgent(model_settings),
                                    risk_settings=settings.risk_settings, sec=sec)
