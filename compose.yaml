@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       TRADING_MODE: ${TRADING_MODE:-test}
+      ALPACA_LIVE_WRITES_ENABLED: ${ALPACA_LIVE_WRITES_ENABLED:-false}
       CYCLE_INTERVAL_SECONDS: ${CYCLE_INTERVAL_SECONDS:-7200}
       AI_MODEL: ${AI_MODEL:-disabled}
       SEC_USER_AGENT: ${SEC_USER_AGENT:-}

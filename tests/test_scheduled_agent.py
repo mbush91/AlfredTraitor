@@ -66,7 +66,7 @@ class ScheduledAgentTests(unittest.TestCase):
         from alfred.__main__ import main
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {
             "DATABASE_PATH":str(Path(tmp)/"db")}, clear=True), patch("sys.argv", ["alfred","--once"]), \
-                patch("alfred.__main__.OpenAISettings.from_env") as config:
+                patch("alfred.preflight.OpenAISettings.from_env") as config:
             main()
             config.assert_not_called()
 
