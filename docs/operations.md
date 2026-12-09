@@ -176,3 +176,40 @@ paths while running. Do not run two separate journals against the same
 brokerage account. The independent paper mutation lock and risk checks
 remain in place. Backups and read-only operational status can run concurrently;
 a restored database must still be reconciled before enabling execution.
+
+## Operational alert probe
+
+Run this independently of the scheduler from the application Compose directory:
+
+```sh
+docker compose exec -T alfred python -m alfred.operational_alerts
+```
+
+The command emits only fixed JSON alert codes and exits 0 when no conditions
+were detected, 1 when one or more alert conditions were detected, or 2 when
+configuration or local journal evidence could not be read. The probe uses
+the running container's configuration, local heartbeat and read-only
+operational report; it makes no broker or model calls. It never grants
+execution authorization or modifies the scheduler. The exit status is
+independent of Docker health.
+
+Alert conditions include unavailable/stale scheduler heartbeat, overdue
+monitor or agent cycles, unsuccessful enabled monitoring, stale portfolio
+snapshots when monitoring is enabled, unsuccessful or stalled agent cycles,
+unfinished cycles, unconfirmed submissions and ambiguous cancellations.
+Freshness for periodic evidence allows the configured interval plus the
+15-minute busy-cycle allowance. A single recent running agent cycle with a
+healthy heartbeat is provisionally treated as active; older unfinished
+cycles and uncertain writes still warrant investigation. A normal pending
+order is not automatically an alert. Disabled optional features are not
+expected to produce fresh observations.
+
+Configure the host's existing monitoring system or a cron/systemd timer to
+run the command every minute or five minutes, with a bounded command timeout
+and alert delivery on nonzero exit (including failure to exec into a stopped
+container). Suppress expected startup/maintenance notifications externally;
+deduplicate repeated codes and notify on recovery using the monitoring
+system. No external destination or credentials are configured by this
+application. A zero exit is not proof of current brokerage reconciliation,
+successful execution, or absence of external orders. Never automatically
+restart or resume trading solely because an alert has appeared or cleared.
