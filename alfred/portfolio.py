@@ -76,6 +76,22 @@ def _unique(rows, key):
     if len({row[key] for row in rows}) != len(rows):
         raise SnapshotError("Duplicate brokerage records")
 
+def read_portfolio_snapshot(broker):
+    """Fetch and validate three paper portfolio reads without persisting data."""
+    if broker.config.mode != "test":
+        raise ValueError("Paper portfolio reads only")
+    identity, account = _account(broker.account())
+    positions = [_position(row) for row in _list(broker.positions())]
+    raw_orders = _list(broker.open_orders())
+    if len(raw_orders) >= 500:
+        raise SnapshotError("Open-order response may be truncated")
+    orders = [_order(row) for row in raw_orders]
+    _unique(positions,"symbol")
+    _unique(orders,"id")
+    _unique(orders,"client_order_id")
+    return identity, account, positions, orders
+
+
 class PortfolioMonitor:
     def __init__(self, broker, store):
         if broker.config.mode != "test":
@@ -89,15 +105,7 @@ class PortfolioMonitor:
         if self.store.has_portfolio_snapshot("test",cycle_id):
             return False
         started = datetime.now(timezone.utc).isoformat()
-        identity, account = _account(self.broker.account())
-        positions = [_position(row) for row in _list(self.broker.positions())]
-        raw_orders = _list(self.broker.open_orders())
-        if len(raw_orders) >= 500:
-            raise SnapshotError("Open-order response may be truncated")
-        orders = [_order(row) for row in raw_orders]
-        _unique(positions,"symbol")
-        _unique(orders,"id")
-        _unique(orders,"client_order_id")
+        identity, account, positions, orders = read_portfolio_snapshot(self.broker)
         try:
             return self.store.record_portfolio_snapshot(
                 "test",cycle_id,identity,started,account,positions,orders)
