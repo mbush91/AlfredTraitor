@@ -107,14 +107,15 @@ class PortfolioMonitor:
 def run_monitored_cycle(engine, cycle_id, monitor=None):
     def decide():
         if monitor is None:
-            return Decision("", "HOLD", "Paper brokerage monitoring disabled")
+            return Decision("", "HOLD", "Paper brokerage monitoring disabled", "disabled_at_last_cycle")
         try:
             monitor.capture(cycle_id)
         except (BrokerError, SnapshotError):
-            return Decision("", "HOLD", "Brokerage snapshot unavailable or invalid")
+            return Decision("", "HOLD", "Brokerage snapshot unavailable or invalid", "snapshot_failed")
         try:
-            OrderJournal(monitor.store).reconcile(monitor.broker)
+            count = OrderJournal(monitor.store).reconcile(monitor.broker)
         except ReconciliationError:
-            return Decision("", "HOLD", "Order reconciliation unresolved; execution blocked")
-        return Decision("", "HOLD", "Portfolio snapshot captured; research and execution are not configured")
+            return Decision("", "HOLD", "Order reconciliation unresolved; execution blocked", "reconciliation_unresolved")
+        return Decision("", "HOLD", "Portfolio snapshot captured; research and execution are not configured",
+                        "reconciliation_reported_success", count)
     return engine.run_cycle(cycle_id,decide)

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from alfred.order_journal import _TERMINAL
+from alfred.store import MONITOR_OUTCOMES
 
 _MONITOR_STATUS = {
     "Paper brokerage monitoring disabled": "disabled_at_last_cycle",
@@ -46,19 +47,34 @@ def operational_status(path):
             "source": "local_journal",
             "broker_refreshed": False,
             "execution_readiness_verified": False,
-            "monitoring": {"status": "not_observed", "last_decision_at": None},
+            "monitoring": {"status": "not_observed", "last_decision_at": None,
+                           "outcome_source": None, "reconciled_intents": None},
             "agent": {"latest_status": "not_observed", "started_at": None,
                       "finished_at": None, "unfinished_count": None},
             "portfolio": {"last_snapshot_at": None},
             "orders": {"outstanding": None, "unconfirmed": None,
                        "ambiguous_cancellations": None},
         }
-        row = db.execute("""SELECT rationale, created_at FROM decisions
+        row = db.execute("""SELECT rationale, created_at, cycle_id FROM decisions
             WHERE cycle_id LIKE 'scheduled:%'
             ORDER BY created_at DESC, cycle_id DESC LIMIT 1""").fetchone()
         if row:
-            result["monitoring"] = {"status": _MONITOR_STATUS.get(row[0], "unknown"),
-                                    "last_decision_at": _timestamp(row[1])}
+            outcome = None
+            if "monitor_outcomes" in tables:
+                outcome = db.execute("SELECT outcome, reconciled_intents FROM monitor_outcomes WHERE cycle_id=?",
+                                     (row[2],)).fetchone()
+            if outcome is None:
+                result["monitoring"].update(status=_MONITOR_STATUS.get(row[0], "unknown"),
+                                            outcome_source="legacy_rationale")
+            else:
+                status, count = outcome
+                valid = status in MONITOR_OUTCOMES and (
+                    (status == "reconciliation_reported_success" and type(count) is int and count >= 0)
+                    or (status != "reconciliation_reported_success" and count is None))
+                result["monitoring"].update(status=status if valid else "unknown",
+                                            outcome_source="structured",
+                                            reconciled_intents=count if valid else None)
+            result["monitoring"]["last_decision_at"] = _timestamp(row[1])
         row = db.execute("""SELECT captured_at FROM portfolio_snapshots
             WHERE mode='test' ORDER BY captured_at DESC LIMIT 1""").fetchone()
         if row:

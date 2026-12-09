@@ -8,6 +8,8 @@ class Decision:
     symbol: str
     action: str
     rationale: str
+    monitor_outcome: str | None = None
+    reconciled_intents: int | None = None
 
 class Engine:
     """Records hypothetical intentions only. Never connects to a broker."""
@@ -32,5 +34,10 @@ class Engine:
         if decision.action != "HOLD" and not decision.symbol.strip():
             raise ValueError("Symbol is required")
         status = "NO_ORDER" if decision.action == "HOLD" else "SIMULATED_INTENT"
+        if decision.monitor_outcome is not None or decision.reconciled_intents is not None:
+            return self.store.record(cycle_id, self.settings.model, decision.symbol,
+                                     decision.action, decision.rationale, status,
+                                     monitor_outcome=decision.monitor_outcome,
+                                     reconciled_intents=decision.reconciled_intents)
         return self.store.record(cycle_id, self.settings.model, decision.symbol,
                                  decision.action, decision.rationale, status)
