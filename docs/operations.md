@@ -213,3 +213,28 @@ system. No external destination or credentials are configured by this
 application. A zero exit is not proof of current brokerage reconciliation,
 successful execution, or absence of external orders. Never automatically
 restart or resume trading solely because an alert has appeared or cleared.
+
+## Deployment configuration preflight
+
+Before starting or recreating the service, validate the effective Compose
+environment without starting the scheduler:
+
+```sh
+docker compose build alfred
+docker compose run --rm --no-deps --entrypoint python alfred -m alfred.preflight
+```
+
+The probe shares the actual scheduler's configuration parser, including enabled
+paper monitoring, AI model settings, optional SEC contact configuration and
+paper risk settings. Both paths reject live mode or a live-write flag other
+than false. Invalid configuration exits nonzero with a sanitized error;
+the scheduler rejects it before acquiring its lock or opening the journal.
+The report includes only enabled-feature flags and validation booleans, not
+credentials, database paths, model identifiers or contact details.
+
+The probe does not contact providers, create database files, validate model
+availability or pricing, check filesystem permissions, or establish brokerage
+reconciliation. Compose itself may provision its named volume when running the
+one-off container. Successful preflight is a configuration syntax check only,
+not authorization to trade. Test connectivity separately and keep paper writes
+disabled until the dedicated account and operational controls are verified.
