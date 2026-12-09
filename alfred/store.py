@@ -3,6 +3,12 @@ import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
 
+MONITOR_OUTCOMES = frozenset({
+    "disabled_at_last_cycle", "snapshot_failed", "reconciliation_unresolved",
+    "reconciliation_reported_success",
+})
+
+
 class AccountMismatch(ValueError):
     pass
 
@@ -23,6 +29,9 @@ class Store:
             captured_at TEXT NOT NULL, account_json TEXT NOT NULL,
             positions_json TEXT NOT NULL, orders_json TEXT NOT NULL,
             PRIMARY KEY(mode, cycle_id))""")
+        self.connection.execute("""CREATE TABLE IF NOT EXISTS monitor_outcomes (
+            cycle_id TEXT PRIMARY KEY REFERENCES decisions(cycle_id),
+            outcome TEXT NOT NULL, reconciled_intents INTEGER)""")
         self.connection.commit()
 
     def __enter__(self):
@@ -36,13 +45,27 @@ class Store:
             "SELECT 1 FROM decisions WHERE cycle_id=?", (cycle_id,)
         ).fetchone() is not None
 
-    def record(self, cycle_id, model, symbol, action, rationale, status) -> bool:
+    def record(self, cycle_id, model, symbol, action, rationale, status, *,
+               monitor_outcome=None, reconciled_intents=None) -> bool:
+        if monitor_outcome is not None:
+            if monitor_outcome not in MONITOR_OUTCOMES or action != "HOLD":
+                raise ValueError("Invalid monitor outcome")
+            if monitor_outcome == "reconciliation_reported_success":
+                if type(reconciled_intents) is not int or reconciled_intents < 0:
+                    raise ValueError("Invalid reconciliation count")
+            elif reconciled_intents is not None:
+                raise ValueError("Unexpected reconciliation count")
+        elif reconciled_intents is not None:
+            raise ValueError("Reconciliation count requires monitor outcome")
         with self.connection:
             cursor = self.connection.execute(
                 """INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cycle_id) DO NOTHING""",
                 (cycle_id, datetime.now(timezone.utc).isoformat(), model,
                  symbol, action, rationale, status))
+            if cursor.rowcount == 1 and monitor_outcome is not None:
+                self.connection.execute("INSERT INTO monitor_outcomes VALUES (?,?,?)",
+                                        (cycle_id, monitor_outcome, reconciled_intents))
             return cursor.rowcount == 1
 
     def history(self) -> list[dict]:
