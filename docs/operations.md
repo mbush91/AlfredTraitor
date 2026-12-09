@@ -138,3 +138,21 @@ cancellation is not necessarily terminal. The command never authorizes
 execution and exits successfully when the report is readable, even if it
 contains operational problems. Combine it with scheduler health, cycle logs
 and independent brokerage checks before deciding how to respond.
+
+### Structured monitor outcomes
+
+New scheduler monitor decisions persist a fixed outcome code and (only after
+successful owned-intent reconciliation) the number of intents reconciled.
+The outcome and corresponding decision commit together; a failed metadata
+write rolls back the decision. The portfolio snapshot and order reconciliation
+transactions still commit independently before the decision, so a crash may
+leave newer evidence without a completed monitor outcome.
+
+The report identifies the source as `structured` or `legacy_rationale`.
+Existing decisions remain unchanged and are classified by the older exact
+rationale mapping only if the latest scheduled decision lacks structured
+metadata. No historical reconciliation counts are inferred. Zero reconciled
+intents means no pending owned intents were refreshed by that invocation;
+it does not establish that the brokerage account has no outstanding orders.
+These outcomes describe monitor operations only, not all execution-gateway
+reconciliation attempts, current brokerage state or permission to trade.
