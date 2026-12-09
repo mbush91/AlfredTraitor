@@ -14,6 +14,7 @@ from alfred.openai_agent import OpenAIAgent, OpenAISettings
 from alfred.scheduled_agent import ScheduledAgent
 from alfred.sec_research import SecResearch
 from alfred.health import Heartbeat, wait_until
+from alfred.scheduler_lock import SchedulerBusy, SchedulerLock
 
 def main():
     parser = argparse.ArgumentParser()
@@ -21,12 +22,21 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
+    try:
+        lock = SchedulerLock(settings.database_path)
+        with lock:
+            run_scheduler(settings, args.once, lock.database)
+    except SchedulerBusy:
+        raise SystemExit("Scheduler already running for this database") from None
+
+
+def run_scheduler(settings, once, database_path):
     heartbeat = Heartbeat(os.environ.get("ALFRED_HEALTH_PATH"))
     heartbeat.mark("busy")
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    with Store(settings.database_path) as store:
+    with Store(database_path) as store:
         engine = Engine(settings, store)
         broker_config = (AlpacaConfig.from_env()
                          if settings.monitor_enabled or settings.agent_enabled else None)
@@ -51,7 +61,7 @@ def main():
             if agent is not None and not stop.is_set():
                 result = agent.run(cycle_id)
                 logging.info("mode=%s cycle=%s agent_status=%s", settings.mode, cycle_id, result.status)
-            if args.once:
+            if once:
                 break
             wait_until(stop, ((now // interval) + 1) * interval, heartbeat)
     heartbeat.mark("stopped")

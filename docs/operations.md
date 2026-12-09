@@ -156,3 +156,23 @@ intents means no pending owned intents were refreshed by that invocation;
 it does not establish that the brokerage account has no outstanding orders.
 These outcomes describe monitor operations only, not all execution-gateway
 reconciliation attempts, current brokerage state or permission to trade.
+
+## Single scheduler ownership
+
+The scheduler (including `--once`) acquires a nonblocking exclusive OS lock
+on a private sibling file named `<database>.scheduler.lock` before opening
+SQLite, writing its heartbeat or constructing provider clients. It holds the
+lock throughout its lifetime. A second scheduler for the same canonical
+database path exits nonzero; the kernel releases the lock when its owner exits
+or is killed. Never delete or replace the lock file while any scheduler might
+be running. A remaining lock file alone does not mean the lock is held.
+
+Use a trusted local Linux filesystem supporting flock, with one dedicated
+volume and one scheduler per paper account. This advisory lock is not a
+distributed lock: separate database copies, hard-linked database aliases,
+different volumes, older application versions and noncooperating processes
+can bypass it. Do not use database hard links or change the database/lock
+paths while running. Do not run two separate journals against the same
+brokerage account. The independent paper mutation lock and risk checks
+remain in place. Backups and read-only operational status can run concurrently;
+a restored database must still be reconciled before enabling execution.
