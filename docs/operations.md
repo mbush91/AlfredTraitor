@@ -238,3 +238,30 @@ reconciliation. Compose itself may provision its named volume when running the
 one-off container. Successful preflight is a configuration syntax check only,
 not authorization to trade. Test connectivity separately and keep paper writes
 disabled until the dedicated account and operational controls are verified.
+
+## Local storage preflight
+
+After validating configuration, explicitly test the intended volume from the
+same container user and filesystem restrictions as the deployment:
+
+```sh
+docker compose run --rm --no-deps --entrypoint python alfred -m alfred.storage_probe
+```
+
+The probe requires the configured database's parent directory to exist and
+rejects a final-component symlink, hard-linked file, nonregular file or
+inaccessible existing target. It creates a private temporary directory
+on that filesystem, checks exclusive scheduler lock acquisition and
+release, initializes a scratch SQLite WAL database, commits synthetic data,
+reads it through a second read-only connection, checks scratch integrity
+and removes the temporary directory. The production database and its
+lock are never opened or altered. No provider requests occur. A failure
+returns a fixed sanitized error and a nonzero exit status.
+
+The result verifies scratch capabilities only, not integrity or availability
+of an existing journal, free space for future growth, crash durability,
+actual scheduler ownership, host backup validity or brokerage readiness.
+Use a trusted local filesystem; do not infer distributed lock correctness
+from a same-process test. A forced process kill may leave a private scratch
+directory; remove it only after verifying the probe is no longer running.
+Configuration-only preflight remains side-effect free.
