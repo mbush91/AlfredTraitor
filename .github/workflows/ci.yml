@@ -30,6 +30,11 @@ jobs:
           for i in $(seq 1 15); do
             if docker exec "$container" python -c 'import json; assert json.load(open("/tmp/alfred-health.json"))["phase"] == "idle"' && docker exec "$container" python -m alfred.health; then
               docker exec "$container" python -m alfred.operational_status || exit 1
+              if docker run --rm --volumes-from "$container" alfredtraitor:ci --once > second-scheduler.log 2>&1; then
+                echo "Unexpected second scheduler success"
+                exit 1
+              fi
+              grep -q 'Scheduler already running' second-scheduler.log
               exit 0
             fi
             sleep 1
