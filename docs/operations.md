@@ -108,3 +108,33 @@ If paper execution was enabled, inspect outstanding orders and reconcile
 ambiguous writes before resuming. The health check neither cancels orders nor
 enforces a cycle deadline. The heartbeat is disabled for local Python runs
 unless an operator supplies a private writable path in ALFRED_HEALTH_PATH.
+
+## Local operational status
+
+Inspect persisted evidence without invoking providers or starting a cycle:
+
+```sh
+docker compose exec -T alfred python -m alfred.operational_status
+```
+
+The JSON report reads a consistent read-only SQLite transaction. It reports
+the most recent scheduled monitor decision's classified outcome, latest agent
+cycle status and timestamps, count of unfinished agent cycles, last paper
+snapshot timestamp, and counts of nonterminal owned order intents, unconfirmed
+submissions and ambiguous cancellation attempts. Missing journal tables and
+unobserved values are reported as null or not_observed, not as a successful
+check. A missing or invalid database yields a sanitized error and nonzero exit.
+No account IDs, symbols, order IDs, balances, summaries or credentials are
+included. Read-only SQLite may still use its WAL shared-memory sidecar.
+
+This is historical evidence, not a live readiness test. The monitor result
+describes its last recorded attempt only, may predate current configuration,
+and is not a comprehensive reconciliation of broker history. Research-only
+cycles may capture newer snapshots independently. An unfinished cycle may
+still be active; old interrupted reservations remain visible. Nonterminal
+orders include normal open orders as well as uncertain submissions. A zero
+count cannot establish that no external broker orders exist. An acknowledged
+cancellation is not necessarily terminal. The command never authorizes
+execution and exits successfully when the report is readable, even if it
+contains operational problems. Combine it with scheduler health, cycle logs
+and independent brokerage checks before deciding how to respond.

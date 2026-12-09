@@ -29,6 +29,7 @@ jobs:
           trap 'docker rm -fv "$container" >/dev/null' EXIT
           for i in $(seq 1 15); do
             if docker exec "$container" python -c 'import json; assert json.load(open("/tmp/alfred-health.json"))["phase"] == "idle"' && docker exec "$container" python -m alfred.health; then
+              docker exec "$container" python -m alfred.operational_status || exit 1
               exit 0
             fi
             sleep 1
