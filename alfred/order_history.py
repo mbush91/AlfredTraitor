@@ -1,6 +1,6 @@
 """Bounded, read-only view of previously persisted paper order observations."""
 from datetime import datetime
-from decimal import localcontext
+from decimal import Decimal, localcontext
 import json
 import re
 
@@ -22,6 +22,11 @@ def _timestamp(value):
 def paper_order_history(store, limit):
     if type(limit) is not int or not 1 <= limit <= 10:
         raise OrderHistoryError("Order history limit must be 1–10")
+    return _read_orders(store, limit)
+
+
+def _read_orders(store, limit, symbol=None):
+    """Shared validation; symbol-filtered rows are internal, not model payloads."""
     result = {"source": "paper_order_journal", "mode": "test",
               "broker_refreshed": False, "truncated": False, "orders": []}
     try:
@@ -46,13 +51,15 @@ def paper_order_history(store, limit):
             join += " LEFT JOIN paper_fill_prices p ON p.client_order_id=o.client_order_id "
         else:
             extra += ", NULL AS price_broker_id, NULL AS price_qty, NULL AS fill_price"
+        where = " WHERE o.symbol=? " if symbol is not None else ""
+        params = (symbol, limit + 1) if symbol is not None else (limit + 1,)
         rows = db.execute(
             """SELECT o.client_order_id, o.identity_hash, o.symbol, o.side, o.qty,
                       o.limit_price, o.broker_order_id, o.status, o.filled_qty,
                       o.updated_at, a.identity_hash AS bound_hash""" + extra +
             """ FROM paper_order_intents o LEFT JOIN portfolio_accounts a ON a.mode='test' """ +
-            join + " ORDER BY o.updated_at DESC, o.client_order_id DESC LIMIT ?",
-            (limit + 1,)).fetchall()
+            join + where + " ORDER BY o.updated_at DESC, o.client_order_id DESC LIMIT ?",
+            params).fetchall()
         result["truncated"] = len(rows) > limit
         for row in rows[:limit]:
             if (not isinstance(row["bound_hash"], str) or not row["bound_hash"]
@@ -104,10 +111,67 @@ def paper_order_history(store, limit):
                     "updated_at": _timestamp(row["updated_at"]),
                     "cancel_attempt_status": cancel, "cancel_updated_at": row["cancel_updated_at"]}
             result["orders"].append(item)
-            if len(json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()) > 6000:
+            if symbol is None and len(json.dumps(result, ensure_ascii=True,
+                    separators=(",", ":")).encode()) > 6000:
                 result["orders"].pop()
                 result["truncated"] = True
                 break
         return result
     except Exception:
         raise OrderHistoryError("Historical paper order evidence unavailable or invalid") from None
+
+
+def paper_execution_pnl(store, symbol, limit):
+    """Gross cash difference of a balanced local cohort, not broker cost basis."""
+    if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.]{0,15}", symbol)
+            or type(limit) is not int or not 1 <= limit <= 100):
+        raise OrderHistoryError("Invalid paper execution accounting query")
+    history = _read_orders(store, limit, symbol)
+    rows = history["orders"]
+    result = dict(source="paper_order_journal", mode="test", symbol=symbol,
+                  method_version=1, currency="USD", broker_refreshed=False,
+                  account_cost_basis_verified=False, fees_included=False,
+                  truncated=history["truncated"], order_count=None,
+                  bought_qty=None, sold_qty=None, buy_notional_usd=None,
+                  sell_notional_usd=None, missing_price_count=None,
+                  unresolved_order_count=None, closed_cohort_gross_pnl_usd=None,
+                  status="history_limit_exceeded")
+    if history["truncated"]:
+        # Do not calculate even a partial aggregate from a selected tail.
+        return result
+    result["order_count"] = len(rows)
+    quantities = {"buy": Decimal(0), "sell": Decimal(0)}
+    notionals = {"buy": Decimal(0), "sell": Decimal(0)}
+    missing = {"buy": 0, "sell": 0}
+    unresolved = 0
+    with localcontext() as ctx:
+        # Each bounded input has at most 20 digits; sum up to 100 products.
+        ctx.prec = 48
+        for row in rows:
+            side = row["side"]
+            if row["status"] not in _TERMINAL | {"not_submitted"}:
+                unresolved += 1
+            filled = _number(row["filled_qty"], positive=False)
+            quantities[side] += filled
+            if filled:
+                if row["filled_avg_price"] is None:
+                    missing[side] += 1
+                else:
+                    notionals[side] += filled * _number(row["filled_avg_price"])
+        result.update(bought_qty=str(quantities["buy"]), sold_qty=str(quantities["sell"]),
+                      buy_notional_usd=None if missing["buy"] else str(notionals["buy"]),
+                      sell_notional_usd=None if missing["sell"] else str(notionals["sell"]),
+                      missing_price_count=sum(missing.values()),
+                      unresolved_order_count=unresolved)
+        if unresolved:
+            result["status"] = "unresolved_orders"
+        elif sum(missing.values()):
+            result["status"] = "missing_fill_prices"
+        elif not any(quantities.values()):
+            result["status"] = "no_fills"
+        elif quantities["buy"] != quantities["sell"]:
+            result["status"] = "unbalanced_owned_fills"
+        else:
+            result["status"] = "balanced_owned_fills"
+            result["closed_cohort_gross_pnl_usd"] = str(notionals["sell"] - notionals["buy"])
+    return result
