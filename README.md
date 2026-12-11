@@ -75,3 +75,5 @@ The `sma_holdout` analysis tool also selects between two SMA periods on earlier 
 ## Operations
 
 See the [backup and recovery runbook](docs/operations.md) for consistent SQLite exports and isolated recovery drills. Restoring a historical journal does not restore brokerage state; automated execution must remain disabled pending independent reconciliation.
+
+The `sma_walk_forward` analysis tool repeats chronological selection over rolling training windows, scoring 2–5 disjoint later test windows with matched transaction-cost assumptions and segmented passive benchmarks. Compounded test returns are hypothetical research, not an approved strategy.
