@@ -201,3 +201,51 @@ def recent_replay_results(store, symbol, tool, limit):
             break
         report = candidate
     return report
+
+
+# Only tools with an exact singular equity-symbol argument are discoverable.
+# Exclude universe discovery, replay (which has its own richer summary), memory
+# reads and all portfolio/execution tools.
+_SYMBOL_TOOLS = (
+    "latest_quote", "historical_bars", "recent_news",
+    "recent_sec_filings", "sec_financial_facts", "technical_indicators",
+)
+
+
+def recent_symbol_research(store, symbol, tool, limit):
+    """Find bounded references to historical research, without exposing payloads."""
+    _symbol(symbol)
+    if tool not in (*_SYMBOL_TOOLS, "*") or type(limit) is not int or not 1 <= limit <= 5:
+        raise ValueError("Invalid symbol research query")
+    report = {"source": "agent_journal", "symbol": symbol,
+              "observations": [], "truncated": False}
+    tables = {row[0] for row in store.connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('agent_calls','agent_cycles')")}
+    if not tables:
+        return report
+    if tables != {"agent_calls", "agent_cycles"}:
+        raise ValueError("Incomplete agent journal")
+    tools = _SYMBOL_TOOLS if tool == "*" else (tool,)
+    placeholders = ",".join("?" for _ in tools)
+    rows = store.connection.execute(
+        f"""SELECT a.cycle_id, a.call_id, a.sequence, a.tool, a.created_at,
+                   c.model, c.finished_at, c.status AS cycle_status
+            FROM agent_calls a JOIN agent_cycles c ON a.cycle_id=c.cycle_id
+            WHERE a.status='ok' AND a.tool IN ({placeholders})
+                AND c.finished_at IS NOT NULL AND c.status != 'running'
+                AND json_extract(a.arguments_json, '$.symbol')=?
+            ORDER BY c.finished_at DESC, a.cycle_id DESC, a.sequence DESC LIMIT ?""",
+        (*tools, symbol, limit + 1)).fetchall()
+    report["truncated"] = len(rows) > limit
+    for row in rows[:limit]:
+        item = dict(row)
+        if type(item["sequence"]) is not int or not 0 <= item["sequence"] <= 1_000_000:
+            raise ValueError("Invalid research sequence")
+        candidate = dict(report, observations=[*report["observations"], item])
+        if _size(candidate) > _MAX_BYTES:
+            if not report["observations"]:
+                raise ValueError("Research reference exceeds size limit")
+            report["truncated"] = True
+            break
+        report = candidate
+    return report
