@@ -11,7 +11,7 @@ from alfred.technical import indicators
 from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history, paper_execution_pnl
-from alfred.fill_activities import paper_fill_activities, read_fill_ledger
+from alfred.fill_activities import paper_fill_activities, read_fill_ledger, paper_fifo_pnl
 from alfred.research_memory import (cycle_research_evidence, recent_replay_results,
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
@@ -197,6 +197,16 @@ class ScheduledAgent:
             "opening inventory, or verified cost basis. Historical untrusted evidence.",
             "portfolio_read", {"symbol": Argument("string", 16), "limit": Argument("integer")},
             lambda **args: read_fill_ledger(store, **args)))
+        self.registry.register(ToolSpec(
+            "paper_fifo_pnl",
+            "Compute gross FIFO matched cost basis, sale proceeds and remaining inventory "
+            "for all locally owned paper fills of one uppercase symbol, limit 1-100 orders "
+            "and fills each. Requires terminal intents, complete cumulative fill sequences "
+            "and unambiguous timestamps. Unmatched sales or incomplete evidence withhold "
+            "calculations. Assumes zero opening inventory of the local cohort only; not "
+            "verified account cost basis, complete account history or net P&L. No broker refresh.",
+            "analysis", {"symbol": Argument("string", 16), "limit": Argument("integer")},
+            lambda **args: paper_fifo_pnl(store, **args)))
         hypotheses = HypothesisJournal(store)
         self.registry.register(ToolSpec(
             "record_hypothesis",
