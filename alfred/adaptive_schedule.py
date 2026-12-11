@@ -110,7 +110,7 @@ class AdaptiveSchedule:
                 if (captured.utcoffset() is None or started.utcoffset() is None
                         or started > captured):
                     raise ValueError("Invalid snapshot timestamp")
-                age = now - captured.timestamp()
+                age = now - int(captured.timestamp())
                 # Existing exposure warrants prompt review even if stale. Only
                 # recent, apparently flat snapshots permit slowing the cadence.
                 positions, open_orders = (json.loads(snapshot[k])
