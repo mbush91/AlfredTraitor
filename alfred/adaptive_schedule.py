@@ -25,7 +25,8 @@ class AdaptiveCadence:
 
 _REASONS = frozenset({"reserved", "flat", "exposure", "unresolved_orders",
                       "order_evidence_unavailable", "snapshot_unavailable",
-                      "budget_exhausted", "budget_unavailable"})
+                      "budget_exhausted", "budget_unavailable", "budget_low",
+                      "flat_budget_available", "order_state_changed"})
 
 
 class AdaptiveSchedule:
@@ -87,7 +88,7 @@ class AdaptiveSchedule:
                             (due, reason, cycle))
             return due
 
-    def choose(self, now, daily_limit=None):
+    def choose(self, now, daily_limit=None, cycle_limit=None):
         self._clock(now)
         low, high = self.cadence.min_interval_seconds, self.cadence.max_interval_seconds
         self.db.execute("SAVEPOINT adaptive_signals")
@@ -99,13 +100,15 @@ class AdaptiveSchedule:
             except Exception:
                 return low, "order_evidence_unavailable"
             try:
-                snapshot = self.db.execute("""SELECT captured_at,positions_json,orders_json
+                snapshot = self.db.execute("""SELECT started_at,captured_at,positions_json,orders_json
                     FROM portfolio_snapshots WHERE mode='test'
                     ORDER BY captured_at DESC,cycle_id DESC LIMIT 1""").fetchone()
                 if snapshot is None:
                     return self.base_interval, "snapshot_unavailable"
                 captured = datetime.fromisoformat(snapshot["captured_at"])
-                if captured.utcoffset() is None:
+                started = datetime.fromisoformat(snapshot["started_at"])
+                if (captured.utcoffset() is None or started.utcoffset() is None
+                        or started > captured):
                     raise ValueError("Invalid snapshot timestamp")
                 age = now - captured.timestamp()
                 # Existing exposure warrants prompt review even if stale. Only
@@ -125,11 +128,24 @@ class AdaptiveSchedule:
                     if not value.is_finite():
                         raise ValueError("Invalid position quantity")
                     exposed = exposed or value != 0
-                # Stale or future-dated snapshots cannot justify slowing down.
-                if not 0 <= age <= self.base_interval:
+                if age < 0:
                     return self.base_interval, "snapshot_unavailable"
                 if exposed:
                     return low, "exposure"
+                if age > self.base_interval:
+                    return self.base_interval, "snapshot_unavailable"
+                # A fill or other order update during or after the snapshot
+                # can invalidate an apparently flat account observation.
+                exists = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                         "AND name='paper_order_intents'").fetchone()
+                if exists:
+                    stamp = self.db.execute("SELECT MAX(updated_at) FROM paper_order_intents").fetchone()[0]
+                    if stamp is not None:
+                        changed = datetime.fromisoformat(stamp)
+                        if changed.utcoffset() is None:
+                            raise ValueError("Invalid order timestamp")
+                        if changed >= started:
+                            return low, "order_state_changed"
             except Exception:
                 return self.base_interval, "snapshot_unavailable"
             if daily_limit is not None:
@@ -140,6 +156,12 @@ class AdaptiveSchedule:
                         return self.base_interval, "budget_unavailable"
                     if budget["cap_reached"]:
                         return high, "budget_exhausted"
+                    if cycle_limit is not None:
+                        if not isinstance(cycle_limit, Decimal) or not cycle_limit.is_finite() or cycle_limit <= 0:
+                            raise ValueError("Invalid cycle limit")
+                        if Decimal(budget["remaining_usd"]) < cycle_limit:
+                            return high, "budget_low"
+                        return self.base_interval, "flat_budget_available"
                 except Exception:
                     return self.base_interval, "budget_unavailable"
             return high, "flat"
