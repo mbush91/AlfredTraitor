@@ -5,12 +5,12 @@ from datetime import datetime, timezone
 from alfred.order_history import _read_orders
 
 
-def _compact(items, truncated=False):
+def _compact(items, truncated=False, max_bytes=1000):
     report = dict(status="ok", items=[], truncated=truncated)
     for item in items:
         candidate = dict(report, items=[*report["items"], item])
         if len(json.dumps(candidate, ensure_ascii=True, allow_nan=False,
-                          separators=(",", ":")).encode()) > 1000:
+                          separators=(",", ":")).encode()) > max_bytes:
             report["truncated"] = True
             break
         report = candidate
@@ -69,7 +69,13 @@ def _unresolved(store):
     return _compact(items, source["truncated"])
 
 
-def startup_briefing(store, backlog, hypotheses):
+def _pending(experiments):
+    source=experiments.list_plans("pending","-",3)
+    return _compact([{k:row[k] for k in ("plan_id","status")} for row in source["items"]],
+                    source["truncated"],max_bytes=400)
+
+
+def startup_briefing(store, backlog, hypotheses, experiments=None):
     db = store.connection
     db.execute("SAVEPOINT startup_briefing")
     try:
@@ -82,6 +88,22 @@ def startup_briefing(store, backlog, hypotheses):
                 report[key] = reader()
             except Exception:
                 report[key] = dict(status="unavailable", items=[], truncated=False)
+        if experiments is not None:
+            try:
+                report["pending_experiments"] = _pending(experiments)
+            except Exception:
+                report["pending_experiments"] = dict(status="unavailable",items=[],truncated=False)
+            # Reserve room for reminders without weakening unresolved order evidence.
+            # Preserve existing 3500-byte contract even with every section full.
+            while len(json.dumps(report,ensure_ascii=True,allow_nan=False,
+                                 separators=(",",":")).encode()) > 3500:
+                for key in ("strategy_findings","research_tasks","pending_experiments","unresolved_orders"):
+                    if report[key]["items"]:
+                        report[key]["items"].pop()
+                        report[key]["truncated"]=True
+                        break
+                else:
+                    raise ValueError("Startup briefing exceeds bound")
         return report
     finally:
         db.execute("RELEASE startup_briefing")

@@ -9,6 +9,7 @@ from alfred.hypotheses import _name, _integer, _MAX_VERSION
 from alfred.research_memory import _replay_summary
 
 SCAN_LIMIT = 100
+LIST_MAX_BYTES = 6000
 
 
 def _json(value):
@@ -60,6 +61,15 @@ class ExperimentJournal:
                 evidence_sha256 TEXT NOT NULL,assessment_json TEXT NOT NULL,
                 assessment_sha256 TEXT NOT NULL,cycle_id TEXT NOT NULL,
                 call_id TEXT NOT NULL, UNIQUE(cycle_id,call_id))""")
+
+    @classmethod
+    def read_only(cls,store,now=lambda:datetime.now(timezone.utc)):
+        if store.connection.execute("PRAGMA query_only").fetchone()[0]!=1:
+            raise ValueError("Read-only experiment reader requires query_only")
+        reader=cls.__new__(cls)
+        reader.db=store.connection
+        reader.now=now
+        return reader
 
     def _writer(self,cycle_id,call_id,tool,args):
         row=self.db.execute("""SELECT a.*,c.status AS cycle_status FROM agent_calls a
@@ -202,32 +212,89 @@ class ExperimentJournal:
             self.db.execute("BEGIN IMMEDIATE")
             self._writer(cycle_id,call_id,"assess_experiment_plan",dict(plan_id=plan_id))
             plan,plan_row=self._read(plan_id,now)
-            old=self.db.execute("SELECT * FROM experiment_assessments WHERE plan_id=?",(plan_id,)).fetchone()
-            if old is not None:
-                source=self.db.execute("""SELECT a.*,c.status AS cycle_status,c.finished_at,c.model
-                    FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
-                    WHERE a.cycle_id=? AND a.call_id=?""",
-                    (old["evidence_cycle_id"],old["evidence_call_id"])).fetchone()
-                if source is None or source["tool"]!=plan["tool"] or _canonical(
-                        source["tool"],json.loads(source["arguments_json"]),now)!=plan["arguments"]:
-                    raise ValueError("Assessment evidence changed")
-                result=self._outcome(plan,plan_row,source,now)
-                if (result is None or result["evidence_sha256"]!=old["evidence_sha256"]
-                        or _json(result)!=old["assessment_json"] or _digest(result)!=old["assessment_sha256"]):
-                    raise ValueError("Assessment evidence changed")
+            result,existing=self._inspect(plan,plan_row,now)
+            if existing or result["status"] in ("coverage_incomplete","awaiting_attempt","awaiting_terminal_attempt"):
                 return result
-            attempts=self._attempts(plan,now)
-            if attempts is None:
-                return dict(status="coverage_incomplete",plan_id=plan_id,criteria_met=None)
-            if not attempts:
-                return dict(status="awaiting_attempt",plan_id=plan_id,criteria_met=None)
-            if len(attempts)>1 and attempts[0][0]==attempts[1][0] and (
-                    attempts[0][1]["cycle_id"]!=attempts[1][1]["cycle_id"]):
-                return dict(status="coverage_incomplete",plan_id=plan_id,criteria_met=None)
-            result=self._outcome(plan,plan_row,attempts[0][1],now)
-            if result is None:
-                return dict(status="awaiting_terminal_attempt",plan_id=plan_id,criteria_met=None)
             self.db.execute("INSERT INTO experiment_assessments VALUES (?,?,?,?,?,?,?,?)",
                 (plan_id,result["evidence_cycle_id"],result["evidence_call_id"],result["evidence_sha256"],
                  _json(result),_digest(result),cycle_id,call_id))
             return result
+
+    def _inspect(self,plan,plan_row,now):
+        plan_id=plan["plan_id"]
+        old=self.db.execute("SELECT * FROM experiment_assessments WHERE plan_id=?",(plan_id,)).fetchone()
+        if old is not None:
+            source=self.db.execute("""SELECT a.*,c.status AS cycle_status,c.finished_at,c.model
+                FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+                WHERE a.cycle_id=? AND a.call_id=?""",
+                (old["evidence_cycle_id"],old["evidence_call_id"])).fetchone()
+            if source is None or source["tool"]!=plan["tool"] or _canonical(
+                    source["tool"],json.loads(source["arguments_json"]),now)!=plan["arguments"]:
+                raise ValueError("Assessment evidence changed")
+            result=self._outcome(plan,plan_row,source,now)
+            if (result is None or result["evidence_sha256"]!=old["evidence_sha256"]
+                    or _json(result)!=old["assessment_json"] or _digest(result)!=old["assessment_sha256"]):
+                raise ValueError("Assessment evidence changed")
+            return result,True
+        attempts=self._attempts(plan,now)
+        if attempts is None:
+            return dict(status="coverage_incomplete",plan_id=plan_id,criteria_met=None),False
+        if not attempts:
+            return dict(status="awaiting_attempt",plan_id=plan_id,criteria_met=None),False
+        if len(attempts)>1 and attempts[0][0]==attempts[1][0] and (
+                attempts[0][1]["cycle_id"]!=attempts[1][1]["cycle_id"]):
+            return dict(status="coverage_incomplete",plan_id=plan_id,criteria_met=None),False
+        result=self._outcome(plan,plan_row,attempts[0][1],now)
+        if result is None:
+            return dict(status="awaiting_terminal_attempt",plan_id=plan_id,criteria_met=None),False
+        return result,False
+
+    def list_plans(self,status,after_plan_id,limit):
+        if (status not in ("pending","assessed","*")
+                or not (after_plan_id=="-" or _name(after_plan_id))
+                or not _integer(limit,1,10)):
+            raise ValueError("Invalid experiment plan list")
+        now=self.now()
+        self.db.execute("SAVEPOINT experiment_list")
+        try:
+            rows=self.db.execute("""SELECT p.plan_id,a.plan_id IS NOT NULL AS assessed
+                FROM experiment_plans p LEFT JOIN experiment_assessments a ON a.plan_id=p.plan_id
+                WHERE p.plan_id>? AND (?='*' OR (?='assessed' AND a.plan_id IS NOT NULL)
+                    OR (?='pending' AND a.plan_id IS NULL))
+                ORDER BY p.plan_id LIMIT ?""",
+                (after_plan_id,status,status,status,limit+1)).fetchall()
+            report=dict(source="experiment_plan_journal",status="ok" if rows else "not_observed",
+                filter=status,items=[],truncated=len(rows)>limit,next_after_plan_id=None,
+                strategy_validated=False,independence_verified=False,broker_refreshed=False)
+            for index,row in enumerate(rows[:limit]):
+                plan_id=row["plan_id"]
+                if not _name(plan_id):
+                    raise ValueError("Invalid experiment list identifier")
+                item=dict(plan_id=plan_id,status="unavailable",criteria_met=None)
+                try:
+                    plan,plan_row=self._read(plan_id,now)
+                    item.update(name=plan["name"],version=plan["version"],tool=plan["tool"],
+                        symbol=plan["arguments"]["symbol"],created_at=plan_row["created_at"],
+                        criteria=plan["criteria"])
+                    result,existing=self._inspect(plan,plan_row,now)
+                    if existing:
+                        item.update({key:result[key] for key in ("status","criteria_met",
+                            "strategy_return_ratio","benchmark_return_ratio","excess_return_ratio")})
+                    elif result["status"] in ("awaiting_attempt","awaiting_terminal_attempt","coverage_incomplete"):
+                        item["status"]=result["status"]
+                    else:
+                        item["status"]="ready_for_assessment"
+                except Exception:
+                    # Never expose raw journal text or misleading criteria results.
+                    pass
+                more=index+1<len(rows)
+                candidate=dict(report,items=[*report["items"],item],truncated=more,
+                    next_after_plan_id=plan_id if more else None)
+                if len(_json(candidate).encode())>LIST_MAX_BYTES:
+                    if not report["items"]:
+                        raise ValueError("Experiment list entry exceeds budget")
+                    break
+                report=candidate
+            return report
+        finally:
+            self.db.execute("RELEASE experiment_list")
