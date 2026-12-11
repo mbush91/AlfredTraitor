@@ -5,6 +5,8 @@ import re
 
 from alfred.market_tools import _symbol
 from alfred.research_memory import _replay_summary
+from alfred.order_history import _read_orders
+from alfred.order_journal import _number
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _MAX_VERSION = 1_000_000
@@ -26,6 +28,7 @@ def _size(value):
 
 class HypothesisJournal:
     def __init__(self, store):
+        self.store = store
         self.db = store.connection
         with self.db:
             self.db.execute("""CREATE TABLE IF NOT EXISTS strategy_hypotheses (
@@ -44,6 +47,96 @@ class HypothesisJournal:
                 PRIMARY KEY(name, version, evidence_cycle_id, evidence_call_id),
                 UNIQUE(link_cycle_id, link_call_id),
                 FOREIGN KEY(name, version) REFERENCES strategy_hypotheses(name, version))""")
+
+            self.db.execute("""CREATE TABLE IF NOT EXISTS hypothesis_order_links (
+                client_order_id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL,
+                cycle_id TEXT NOT NULL, call_id TEXT NOT NULL, model TEXT NOT NULL,
+                created_at TEXT NOT NULL, proposal_json TEXT NOT NULL,
+                UNIQUE(cycle_id,call_id),
+                FOREIGN KEY(name,version) REFERENCES strategy_hypotheses(name,version))""")
+
+    def reserve_order_link(self, cycle_id, call_id, name, version, symbol, side, qty, limit_price):
+        """Commit prospective proposal provenance before any gateway dispatch."""
+        if not _name(name) or not _integer(version, 1, _MAX_VERSION):
+            raise ValueError("Invalid hypothesis version")
+        _symbol(symbol)
+        if side not in ("buy", "sell"):
+            raise ValueError("Invalid side")
+        _number(qty)
+        _number(limit_price)
+        proposal = dict(symbol=symbol, side=side, qty=qty, limit_price=limit_price)
+        args = dict(name=name, version=version, **proposal)
+        cid = "at-" + hashlib.sha256(json.dumps(
+            [cycle_id, call_id], separators=(",", ":")).encode()).hexdigest()[:40]
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            call = self.db.execute("""SELECT a.arguments_json,a.created_at,c.model
+                FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+                WHERE a.cycle_id=? AND a.call_id=? AND a.tool='submit_hypothesis_paper_order'
+                    AND a.status='started' AND c.status='running'""",
+                (cycle_id, call_id)).fetchone()
+            if call is None or json.loads(call["arguments_json"]) != args:
+                raise ValueError("Hypothesis order call not reserved")
+            if self.db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                               (name,version)).fetchone() is None:
+                raise ValueError("Unknown hypothesis version")
+            if self.db.execute("""SELECT 1 FROM hypothesis_order_links
+                WHERE client_order_id=? OR (cycle_id=? AND call_id=?)""",
+                (cid,cycle_id,call_id)).fetchone() is not None:
+                raise ValueError("Hypothesis order call already reserved; do not retry")
+            self.db.execute("""INSERT INTO hypothesis_order_links VALUES (?,?,?,?,?,?,?,?)""",
+                (cid,name,version,cycle_id,call_id,call["model"],call["created_at"],
+                 json.dumps(proposal,ensure_ascii=True,separators=(",",":"))))
+        return cid
+
+    def read_orders(self, name, version, limit):
+        if not _name(name) or not _integer(version, 1, _MAX_VERSION) or not _integer(limit, 1, 5):
+            raise ValueError("Invalid hypothesis order query")
+        report = dict(source="hypothesis_order_links", name=name, version=version,
+                      strategy_attribution_verified=False, broker_refreshed=False,
+                      orders=[], truncated=False)
+        self.db.execute("SAVEPOINT hypothesis_order_read")
+        try:
+            if self.db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                               (name,version)).fetchone() is None:
+                raise ValueError("Unknown hypothesis version")
+            rows = self.db.execute("""SELECT client_order_id,cycle_id,call_id,model,created_at,
+                    proposal_json FROM hypothesis_order_links WHERE name=? AND version=?
+                    ORDER BY created_at DESC,cycle_id DESC,call_id DESC LIMIT ?""",
+                    (name,version,limit+1)).fetchall()
+            report["truncated"] = len(rows) > limit
+            for row in rows[:limit]:
+                item = dict(row)
+                proposal = json.loads(item.pop("proposal_json"))
+                _symbol(proposal["symbol"])
+                if proposal["side"] not in ("buy","sell"):
+                    raise ValueError("Invalid linked proposal")
+                qty, price = _number(proposal["qty"]), _number(proposal["limit_price"])
+                cid = "at-" + hashlib.sha256(json.dumps(
+                    [item["cycle_id"],item["call_id"]],separators=(",",":")).encode()).hexdigest()[:40]
+                if cid != item["client_order_id"]:
+                    raise ValueError("Invalid linked order identity")
+                history = _read_orders(self.store,1,client_order_id=cid)
+                if history["truncated"]:
+                    raise ValueError("Incomplete linked order history")
+                order = history["orders"][0] if history["orders"] else None
+                if order is not None and (order["symbol"] != proposal["symbol"]
+                        or order["side"] != proposal["side"] or _number(order["qty"]) != qty
+                        or _number(order["limit_price"]) != price):
+                    raise ValueError("Linked proposal does not match order journal")
+                item.update(proposal=proposal, order=order)
+                candidate = dict(report, orders=[*report["orders"],item])
+                if _size(candidate) > _MAX_REPORT:
+                    if not report["orders"]:
+                        raise ValueError("Linked order exceeds read budget")
+                    report["truncated"] = True
+                    break
+                report = candidate
+            return report
+        except Exception:
+            raise ValueError("Hypothesis order evidence unavailable or invalid") from None
+        finally:
+            self.db.execute("RELEASE hypothesis_order_read")
 
     def record(self, cycle_id, call_id, name, expected_version, statement, evaluation_plan):
         if (not _name(name) or not _integer(expected_version, 0, _MAX_VERSION - 1)
