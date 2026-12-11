@@ -166,7 +166,7 @@ def sma_holdout(market, symbol, timeframe, start, end, training_bars,
                            cash_return_ratio="0",
                            excess_return_ratio=str(Decimal(strategy["return_ratio"]) -
                                                    Decimal(benchmark["return_ratio"])))
-            return {"source": "alpaca", "feed": data["feed"], "symbol": symbol,
+            return {**_family_metadata(_family_name), "source": "alpaca", "feed": data["feed"], "symbol": symbol,
                     "currency": "USD", "adjustment": "raw", "timeframe": timeframe,
                     "start": start, "end": end, "retrieved_at": data["retrieved_at"],
                     "excluded_partial_bars": excluded, "method_version": 1,
