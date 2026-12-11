@@ -53,7 +53,7 @@ def run_scheduler(config, once, database_path):
             budget = DailyBudget(store.connection, model_settings.daily_budget)
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
                                    model_settings.model, lambda: OpenAIAgent(model_settings, daily_budget=budget),
-                                   risk_settings=settings.risk_settings, sec=sec)
+                                   risk_settings=settings.risk_settings, sec=sec, limits=settings.agent_limits)
         while not stop.is_set():
             heartbeat.mark("busy")
             now = int(time.time())
