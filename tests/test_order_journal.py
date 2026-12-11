@@ -144,3 +144,55 @@ class OrderJournalTests(unittest.TestCase):
             self.assertIn("reconciliation", store.history()[0]["rationale"])
             self.assertEqual(OrderJournal(store).history()[0]["status"], "unconfirmed")
             self.broker.submit_limit_order.assert_not_called()
+
+    def test_fill_price_evidence_survives_restart_and_tracks_cumulative_quantity(self):
+        from alfred.order_history import paper_order_history
+        with Store(self.path) as store:
+            journal = OrderJournal(store)
+            self.register(journal)
+            journal.acknowledge("intent-1", self.order(filled_avg_price="9.50"))
+            row = paper_order_history(store, 1)["orders"][0]
+            self.assertEqual(row["filled_avg_price"], "9.50")
+            self.assertEqual(row["filled_notional_usd"], "9.50")
+        with Store(self.path) as store:
+            journal = OrderJournal(store)
+            self.broker.order_by_client_id.return_value = self.order(
+                status="filled", filled_qty="2", filled_avg_price="9.75")
+            journal.reconcile(self.broker)
+            row = paper_order_history(store, 1)["orders"][0]
+            self.assertEqual(row["filled_qty"], "2")
+            self.assertEqual(row["filled_avg_price"], "9.75")
+            self.assertEqual(row["filled_notional_usd"], "19.50")
+        with Store(self.path) as store:
+            self.assertEqual(paper_order_history(store, 1)["orders"][0]["filled_notional_usd"], "19.50")
+        self.broker.submit_limit_order.assert_not_called()
+
+    def test_missing_or_invalid_price_is_not_guessed_or_carried_forward(self):
+        from alfred.order_history import paper_order_history
+        with Store(self.path) as store:
+            journal = OrderJournal(store)
+            self.register(journal)
+            journal.acknowledge("intent-1", self.order(filled_avg_price="9.50"))
+            for raw in (self.order(filled_avg_price="NaN"),
+                        self.order(filled_avg_price="10.01"),
+                        self.order(status="filled", filled_qty="2")):
+                self.broker.order_by_client_id.return_value = raw
+                journal.reconcile(self.broker)
+                row = paper_order_history(store, 1)["orders"][0]
+                self.assertIsNone(row["filled_avg_price"])
+                self.assertIsNone(row["filled_notional_usd"])
+            self.assertEqual(row["status"], "filled")
+            self.assertEqual(row["filled_qty"], "2")
+
+    def test_legacy_intents_do_not_invent_fill_prices(self):
+        from alfred.order_history import paper_order_history
+        with Store(self.path) as store:
+            journal = OrderJournal(store)
+            self.register(journal)
+            journal.acknowledge("intent-1", self.order())
+            with store.connection:
+                store.connection.execute("DROP TABLE paper_fill_prices")
+            row = paper_order_history(store, 1)["orders"][0]
+            self.assertIsNone(row["filled_avg_price"])
+            self.assertIsNone(row["filled_notional_usd"])
+            self.assertEqual(row["filled_qty"], "1")
