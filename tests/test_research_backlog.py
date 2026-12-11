@@ -51,8 +51,8 @@ class ResearchBacklogTests(unittest.TestCase):
                 self.task(expected_revision=1,progress="Bars collected",priority=4),
                 self.task(expected_revision=2,cid="finish",status="completed",
                           progress="Review recorded"),
-                self.listing(cid="remaining"),self.listing("completed",cid="done"),
-                self.history())
+                self.listing(cid="remaining"),self.listing("completed",cid="done"))
+            obs += self.run_cycle(store,"recall-history",self.history())
             self.assertEqual([x["status"] for x in obs],["ok"]*6)
             first=obs[0]["result"]
             self.assertTrue(first["truncated"])
@@ -76,7 +76,8 @@ class ResearchBacklogTests(unittest.TestCase):
                 self.task(expected_revision=1,cid="wrong-symbol",symbol="XYZ"),
                 self.task(expected_revision=1,cid="wrong-goal",goal="Different question"),
                 self.task(expected_revision=1,cid="closed",status="abandoned",progress="Not useful"),
-                self.task(expected_revision=2,cid="reopen"),self.history())
+                self.task(expected_revision=2,cid="reopen"))
+            obs += self.run_cycle(store,"history",self.history())
             self.assertEqual(obs[0]["result"]["status"],"revision_conflict")
             self.assertEqual(obs[0]["result"]["current_revision"],1)
             self.assertEqual([x["status"] for x in obs[1:3]],["tool_error"]*2)
@@ -88,8 +89,8 @@ class ResearchBacklogTests(unittest.TestCase):
         with Store(self.path) as store:
             obs=self.run_cycle(store,"invalid",self.task("../bad",cid="id"),
                 self.task(cid="priority",priority=6),self.task(cid="closed",status="completed"),
-                self.task(cid="blank",progress=" "),self.task(cid="size",progress="😀"*512),
-                self.listing(limit=6))
+                self.task(cid="blank",progress=" "),self.task(cid="size",progress="😀"*512))
+            obs += self.run_cycle(store,"invalid-limit",self.listing(limit=6))
             self.assertEqual([x["status"] for x in obs],["tool_error"]*6)
             obs=self.run_cycle(store,"empty",self.listing(),self.history())
             self.assertEqual(obs[0]["result"]["tasks"],[])
