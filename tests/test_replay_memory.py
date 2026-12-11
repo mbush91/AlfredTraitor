@@ -298,3 +298,91 @@ class ReplayMemoryTests(unittest.TestCase):
                     "WHERE cycle_id='first' AND call_id='call-1'")
             model=self.run_cycle(store,"tampered",[("review_hypothesis",args)])
             self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"tool_error")
+
+    def test_dashboard_research_separates_replay_review_and_conclusion(self):
+        from alfred.dashboard import dashboard_data, render_dashboard
+        with Store(self.path) as store:
+            self.populate(store)
+            self.run_cycle(store,"hypothesis",[
+                ("record_hypothesis",dict(name="trend",expected_version=0,
+                    statement="Trend may persist",evaluation_plan="Compare later returns"))])
+            self.run_cycle(store,"links",[
+                ("link_hypothesis_evaluation",dict(name="trend",version=1,
+                    evidence_cycle_id="first",evidence_call_id="call-1")),
+                ("link_hypothesis_evaluation",dict(name="trend",version=1,
+                    evidence_cycle_id="second",evidence_call_id="call-0")),
+                ("record_hypothesis",dict(name="trend",expected_version=1,
+                    statement="New version",evaluation_plan="Test new window"))])
+            self.run_cycle(store,"conclusion",[
+                ("review_hypothesis",dict(name="trend",version=1,symbol="ABC",
+                    evaluation_limit=5,history_limit=100)),
+                ("record_hypothesis_conclusion",dict(name="trend",version=1,symbol="ABC",
+                    review_cycle_id="-",review_call_id="call-0",confidence="low",
+                    conclusion="<script>untrusted</script>",weaknesses="Overlapping samples",
+                    next_steps="Collect independent evidence"))])
+        self.market.reset_mock()
+        self.broker.reset_mock()
+        report=dashboard_data(self.path)
+        research=report["research_effectiveness"]
+        self.assertFalse(research["strategy_validated"])
+        self.assertFalse(research["evidence_independence_verified"])
+        self.assertFalse(research["evaluation_prespecification_verified"])
+        self.assertEqual(len(research["recent_replays"]["items"]),4)
+        self.assertEqual({x["tool"] for x in research["recent_replays"]["items"]},
+                         {"sma_replay","sma_holdout","sma_walk_forward"})
+        self.assertEqual({x["version"] for x in research["hypotheses"]["items"]},{1,2})
+        scope=research["scopes"]["items"][0]
+        self.assertEqual((scope["name"],scope["version"],scope["symbol"]),("trend",1,"ABC"))
+        self.assertEqual(scope["evaluation_status"],"ok")
+        self.assertEqual(len(scope["evaluations"]),2)
+        self.assertEqual(scope["paper_status"],"no_hypothesis_fills")
+        self.assertIsNone(scope["paper_gross_pnl_usd"])
+        self.assertEqual(scope["conclusion"]["confidence"],"low")
+        html=render_dashboard(report)
+        self.assertIn("Strategy research",html)
+        self.assertIn("Simulated",html)
+        self.assertIn("&lt;script&gt;untrusted&lt;/script&gt;",html)
+        self.assertNotIn("<script>",html)
+        self.assertNotIn("call-0",str(research))
+        self.market.bars.assert_not_called()
+        self.broker.account.assert_not_called()
+
+    def test_dashboard_research_tampered_link_and_note_are_unavailable(self):
+        from alfred.dashboard import dashboard_data, render_dashboard
+        with Store(self.path) as store:
+            self.populate(store)
+            self.run_cycle(store,"hypothesis",[
+                ("record_hypothesis",dict(name="trend",expected_version=0,
+                    statement="Trend",evaluation_plan="Compare"))])
+            self.run_cycle(store,"link",[
+                ("link_hypothesis_evaluation",dict(name="trend",version=1,
+                    evidence_cycle_id="first",evidence_call_id="call-1"))])
+            self.run_cycle(store,"note",[
+                ("review_hypothesis",dict(name="trend",version=1,symbol="ABC",
+                    evaluation_limit=5,history_limit=100)),
+                ("record_hypothesis_conclusion",dict(name="trend",version=1,symbol="ABC",
+                    review_cycle_id="-",review_call_id="call-0",confidence="low",
+                    conclusion="original",weaknesses="limited",next_steps="more"))])
+            with store.connection:
+                store.connection.execute("UPDATE hypothesis_evaluations SET evidence_sha256='private-corrupt'")
+                store.connection.execute("UPDATE hypothesis_review_conclusions SET review_sha256='private-corrupt'")
+            report=dashboard_data(self.path)
+            scope=report["research_effectiveness"]["scopes"]["items"][0]
+            self.assertEqual(scope["evaluation_status"],"unavailable")
+            self.assertEqual(scope["conclusion_status"],"unavailable")
+            self.assertEqual(scope["evaluations"],[])
+            self.assertIsNone(scope["conclusion"])
+            self.assertNotIn("private-corrupt",render_dashboard(report))
+            self.assertEqual(len(report["research_effectiveness"]["recent_replays"]["items"]),4)
+
+    def test_dashboard_research_empty_and_bounded_scope_discovery(self):
+        from alfred.dashboard import dashboard_data
+        with Store(self.path) as store:
+            self.assertEqual(dashboard_data(self.path)["research_effectiveness"]["scopes"]["status"],"not_observed")
+            for i in range(12):
+                self.run_cycle(store,"hyp-"+str(i),[
+                    ("record_hypothesis",dict(name="trend"+str(i),expected_version=0,
+                        statement="Trend",evaluation_plan="Compare"))])
+            report=dashboard_data(self.path)["research_effectiveness"]["hypotheses"]
+            self.assertEqual(len(report["items"]),10)
+            self.assertTrue(report["truncated"])
