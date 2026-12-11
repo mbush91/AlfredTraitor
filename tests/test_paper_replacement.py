@@ -68,6 +68,8 @@ class ReplacementTests(unittest.TestCase):
                 row=next(r for r in OrderJournal(second).history() if r["client_order_id"]==cid)
                 self.assertEqual(row["status"],"unconfirmed")
                 self.assertEqual(Decimal(row["qty"]),Decimal(2))
+                lineage=second.connection.execute("SELECT original_client_order_id FROM paper_replacement_lineage WHERE successor_client_order_id=?", (cid,)).fetchone()
+                self.assertEqual(lineage[0],"owned")
             return {"id":"broker-2","client_order_id":cid,"symbol":symbol,"side":side,
                     "type":"limit","qty":str(qty),"limit_price":str(price),"status":"new","filled_qty":"0"}
         self.broker.submit_limit_order.side_effect=submit
@@ -135,4 +137,22 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual(obs[1]["result"]["replacement_client_order_id"],self.new_id)
         disabled=ScheduledAgent(self.store,self.broker,self.market,"fixture",lambda:model)
         self.assertNotIn("replace_canceled_paper_order",disabled.registry.snapshot())
+        self.broker.submit_limit_order.assert_called_once()
+
+    def test_risk_denial_leaves_no_lineage_and_retry_can_change_price(self):
+        self.assertEqual(self.replace("120").code,"price_band")
+        self.assertEqual(self.store.connection.execute(
+            "SELECT count(*) FROM paper_replacement_lineage").fetchone()[0],0)
+        self.assertEqual(self.replace("100").status,"acknowledged")
+        self.assertEqual(self.store.connection.execute(
+            "SELECT count(*) FROM paper_replacement_lineage").fetchone()[0],1)
+
+    def test_uncertain_replacement_retains_lineage(self):
+        self.broker.submit_limit_order.side_effect=BrokerError("private")
+        self.assertEqual(self.replace().status,"uncertain")
+        with Store(self.path) as second:
+            row=second.connection.execute("SELECT successor_client_order_id,original_client_order_id "
+                "FROM paper_replacement_lineage").fetchone()
+            self.assertEqual(tuple(row),(self.new_id,"owned"))
+        self.assertEqual(self.make_gateway().replace_canceled("owned","100").status,"uncertain")
         self.broker.submit_limit_order.assert_called_once()
