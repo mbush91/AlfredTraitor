@@ -8,7 +8,6 @@ import re
 
 from alfred.ai_budget import budget_status
 from alfred.order_history import _read_orders
-from alfred.market_tools import _time
 
 
 @dataclass(frozen=True)
@@ -177,6 +176,8 @@ class AdaptiveSchedule:
         if reason not in {"flat", "flat_budget_available", "budget_low", "budget_exhausted"}:
             return delay, reason
         try:
+            # Import lazily: market_tools depends on portfolio and deployment config.
+            from alfred.market_tools import _time
             if broker.config.mode != "test":
                 raise ValueError("Paper market clock required")
             raw = broker.clock()
@@ -185,8 +186,8 @@ class AdaptiveSchedule:
             stamp, opening, closing = (_time(raw[key]).timestamp()
                                       for key in ("timestamp", "next_open", "next_close"))
             if (abs(stamp - now) > 60 or opening <= stamp or closing <= stamp
-                    or (raw["is_open"] and closing >= opening)
-                    or (not raw["is_open"] and opening >= closing)):
+                    or (raw["is_open"] and (closing >= opening or closing <= now))
+                    or (not raw["is_open"] and (opening >= closing or opening <= now))):
                 raise ValueError("Inconsistent or stale market clock")
             if raw["is_open"]:
                 if reason in {"budget_low", "budget_exhausted"}:
