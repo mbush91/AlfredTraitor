@@ -7,7 +7,7 @@ import json
 import re
 
 from alfred.market_tools import _time
-from alfred.order_journal import _number, _TERMINAL
+from alfred.order_journal import _number, _TERMINAL, replacement_client_id
 from alfred.order_history import _read_orders
 
 
@@ -265,7 +265,7 @@ def hypothesis_fifo_pnl(store, name, version, symbol, limit):
     return _fifo(store, symbol, limit, target=(name, version))
 
 
-def _order_hypothesis(db, order):
+def _direct_order_hypothesis(db, order):
     """Validate a prospective tag against the reserved source call and proposal."""
     cid = order["client_order_id"]
     row = db.execute("""SELECT l.*, h.name AS known_name, a.arguments_json,
@@ -291,6 +291,34 @@ def _order_hypothesis(db, order):
             or _number(proposal["limit_price"]) != _number(order["limit_price"])):
         raise ValueError("Invalid prospective order provenance")
     return row["name"], row["version"]
+
+
+def _order_hypothesis(db, order, owned):
+    """Walk explicit, validated replacement edges to the prospective root."""
+    has_lineage = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                             "AND name='paper_replacement_lineage'").fetchone()
+    seen = set()
+    while True:
+        cid = order["client_order_id"]
+        if cid in seen or len(seen) >= len(owned):
+            raise ValueError("Invalid replacement chain")
+        seen.add(cid)
+        tag = _direct_order_hypothesis(db, order)
+        edge = (db.execute("""SELECT original_client_order_id FROM paper_replacement_lineage
+            WHERE successor_client_order_id=?""", (cid,)).fetchone() if has_lineage else None)
+        if edge is None:
+            return tag
+        original_id = edge["original_client_order_id"]
+        parent = owned.get(original_id)
+        if (tag is not None or parent is None
+                or cid != replacement_client_id(original_id)
+                or parent["status"] != "canceled"
+                or parent["symbol"] != order["symbol"] or parent["side"] != order["side"]
+                or _number(parent["qty"]) - _number(parent["filled_qty"], positive=False)
+                   != _number(order["qty"])
+                or _number(order["qty"]) != _number(order["qty"]).to_integral_value()):
+            raise ValueError("Invalid replacement lineage")
+        order = parent
 
 
 def _fifo(store, symbol, limit, target=None):
@@ -385,7 +413,7 @@ def _fifo(store, symbol, limit, target=None):
             if not fills:
                 report["status"] = "no_hypothesis_fills" if target is not None else "no_fills"
                 return report
-            tags = ({cid: _order_hypothesis(db, owned[cid]) for cid in cumulative
+            tags = ({cid: _order_hypothesis(db, owned[cid], owned) for cid in cumulative
                      if cumulative[cid] > 0} if target is not None else {})
             if target is not None and target not in tags.values():
                 report["status"] = "no_hypothesis_fills"
