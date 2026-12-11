@@ -39,7 +39,7 @@ class ScheduledAgentTests(unittest.TestCase):
             market.quote.assert_called_once_with(symbol="ABC")
             self.assertEqual(first.call_args.args[0]["observations"][0]["result"]["ask"],"10")
             names = {t["name"] for t in first.call_args.args[0]["tools"]}
-            self.assertEqual(names,{"discover_assets","latest_quote","historical_bars","recent_news","portfolio_snapshot","recent_cycle_summaries","cycle_research_evidence","technical_indicators","sma_replay","sma_holdout", "sma_walk_forward","recent_replay_results","record_hypothesis","read_hypotheses","portfolio_performance","paper_order_history"})
+            self.assertEqual(names,{"discover_assets","latest_quote","historical_bars","recent_news","portfolio_snapshot","recent_cycle_summaries","cycle_research_evidence","recent_symbol_research","technical_indicators","sma_replay","sma_holdout", "sma_walk_forward","recent_replay_results","record_hypothesis","read_hypotheses","portfolio_performance","paper_order_history"})
             broker.submit_limit_order.assert_not_called()
             broker.cancel_order.assert_not_called()
             self.assertEqual(store.connection.execute("SELECT count(*) FROM agent_cycles").fetchone()[0],2)
