@@ -165,7 +165,7 @@ def _research_view(research):
     def replay_row(item):
         return dict(item, strategy_return=_percent(item.get("strategy_return_ratio")),
                     benchmark_return=_percent(item.get("benchmark_return_ratio")))
-    replay_columns=[("tool","Method"),("symbol","Symbol"),("timeframe","Bars"),("feed","Feed"),
+    replay_columns=[("tool","Method"),("family","Family"),("symbol","Symbol"),("timeframe","Bars"),("feed","Feed"),
                     ("start","Requested start UTC"),("end","Requested end UTC"),
                     ("fold_count","Folds"),("cost_bps","Cost bps / side"),
                     ("strategy_return","Simulated return"),("benchmark_return","Simulated hold return")]

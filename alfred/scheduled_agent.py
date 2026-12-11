@@ -8,7 +8,8 @@ from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
-from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
+from alfred.replay import (sma_replay, sma_holdout, sma_walk_forward,
+                           strategy_replay, strategy_holdout, strategy_walk_forward)
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history, paper_execution_pnl
 from alfred.fill_activities import (paper_fill_activities, read_fill_ledger,
@@ -98,8 +99,8 @@ class ScheduledAgent:
             lambda **args: recent_symbol_research(store, **args)))
         self.registry.register(ToolSpec(
             "recent_replay_results",
-            "Discover up to five recent successful historical SMA replay, holdout or walk-forward "
-            "evaluations for an exact uppercase equity symbol. Use tool=* for all three methods "
+            "Discover up to five recent successful historical SMA or family-based replay, holdout or walk-forward "
+            "evaluations for an exact uppercase equity symbol. Use tool=* for all methods "
             "or an exact replay tool name. Reports compact returns and evidence references, "
             "newest terminal cycles first, without rerunning research. Use cycle_research_evidence "
             "with the returned cycle_id, tool, limit=1 and after_sequence=sequence-1 for detail. "
@@ -177,6 +178,25 @@ class ScheduledAgent:
                          "period_a": Argument("integer"), "period_b": Argument("integer"),
                          "cost_bps": Argument("integer")},
             lambda **args: sma_walk_forward(market, **args)))
+        family_args={"symbol":Argument("string",16),"timeframe":Argument("string",8),
+                     "start":Argument("string",40),"end":Argument("string",40),
+                     "family":Argument("string",24),"cost_bps":Argument("integer")}
+        family_description=("Choose momentum (previous close above close period bars earlier), "
+            "mean_reversion (previous close below preceding period mean), or breakout "
+            "(previous close above all preceding period closes). Long/cash only, period 2-50, "
+            "period+1 warmup, next-open fills, cost_bps 0-1000 per side, complete raw page up to "
+            "100 bars, forced final-close exit. Hypothetical evidence, not execution authority. ")
+        for name,handler,description,extra in (
+            ("strategy_replay",strategy_replay,"Evaluate one period against matched cash and hold baselines.",
+             {"period":Argument("integer")}),
+            ("strategy_holdout",strategy_holdout,"Select between distinct periods on training bars only; independently warm up and score remaining bars.",
+             {"training_bars":Argument("integer"),"period_a":Argument("integer"),"period_b":Argument("integer")}),
+            ("strategy_walk_forward",strategy_walk_forward,"Select periods on rolling training windows, score 2-5 disjoint test windows with trailing warmup and compound segmented returns.",
+             {"training_bars":Argument("integer"),"test_bars":Argument("integer"),
+              "period_a":Argument("integer"),"period_b":Argument("integer")})):
+            self.registry.register(ToolSpec(name,family_description+description,
+                "analysis",dict(family_args,**extra),
+                lambda _handler=handler,**args:_handler(market,**args)))
         self.registry.register(ToolSpec(
             "portfolio_performance",
             "Analyze the latest 2-100 durable paper portfolio equity snapshots. "
@@ -268,7 +288,7 @@ class ScheduledAgent:
         self.registry.register(ToolSpec(
             "link_hypothesis_evaluation",
             "Append a reference from an exact positive hypothesis version to a successful "
-            "sma_holdout or sma_walk_forward call in a prior terminal cycle. Supply the "
+            "SMA or strategy-family holdout or walk-forward call in a prior terminal cycle. Supply the "
             "evidence cycle and call IDs discovered by recent_replay_results. Duplicate links "
             "are idempotent. A link is a research association, not proof of relevance, "
             "independence, profitability or approval to trade.",

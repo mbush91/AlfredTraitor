@@ -146,3 +146,65 @@ class ReplayTests(unittest.TestCase):
         self.assertGreater(Decimal(report["holdout"]["strategy"]["transaction_cost"]), 0)
         self.assertEqual(report["holdout"]["first_simulated_open_at"],
                          (self.start + timedelta(minutes=9)).isoformat())
+
+    def test_strategy_families_signal_at_next_open_and_charge_costs(self):
+        from alfred.replay import strategy_replay
+        for family,prices in (("momentum",[100,110,120,130,140,150]),
+                              ("breakout",[100,110,120,130,140,150]),
+                              ("mean_reversion",[150,140,130,120,110,100])):
+            with self.subTest(family=family):
+                self.prepare(prices)
+                result=strategy_replay(self.market,**self.args(cost_bps=100),family=family)
+                self.assertEqual(result["family"],family)
+                self.assertEqual(result["warmup_bars"],3)
+                self.assertEqual(result["first_simulated_open_at"],(self.start+timedelta(minutes=3)).isoformat())
+                expected=Decimal(10000)/Decimal("1.01")/Decimal(prices[3])*Decimal(prices[-1])*Decimal(".99")
+                self.assertAlmostEqual(float(result["strategy"]["ending_equity"]),float(expected))
+                self.assertEqual(result["strategy"]["fill_count"],2)
+                self.assertEqual(result["strategy"],result["buy_and_hold"])
+                self.assertEqual(len(result["bars_sha256"]),64)
+        self.prepare([100]*6)
+        for family in ("momentum","mean_reversion","breakout"):
+            self.assertEqual(strategy_replay(self.market,**self.args(),family=family)["strategy"]["fill_count"],0)
+        self.market.bars.reset_mock()
+        with self.assertRaises(MarketError):
+            strategy_replay(self.market,**self.args(),family="invalid")
+        self.market.bars.assert_not_called()
+
+    def test_strategy_holdout_training_selection_is_independent_and_walk_forward_bounded(self):
+        from alfred.replay import strategy_holdout, strategy_walk_forward
+        for family in ("momentum","mean_reversion","breakout"):
+            self.prepare([100,110,120,130,140,150,100,110,120,130,140,150,160,170])
+            args=self.args()
+            del args["period"]
+            args.update(family=family,training_bars=7,period_a=2,period_b=3)
+            first=strategy_holdout(self.market,**args)
+            self.prepare([100,110,120,130,140,150,100,170,160,150,140,130,120,110])
+            second=strategy_holdout(self.market,**args)
+            self.assertEqual(first["training"],second["training"])
+            self.assertEqual(first["selected_period"],second["selected_period"])
+            self.assertEqual(first["warmup_bars_per_segment"],4)
+            self.assertEqual(first["family"],family)
+            self.assertEqual(first["holdout"]["first_simulated_open_at"],(self.start+timedelta(minutes=11)).isoformat())
+            walked=strategy_walk_forward(self.market,**args,test_bars=3)
+            self.assertEqual(walked["fold_count"],2)
+            self.assertLess(walked["folds"][0]["test_last_bar_at"],walked["folds"][1]["test_first_bar_at"])
+            self.assertEqual(walked["unused_completed_bars"],1)
+
+    def test_new_strategy_tools_and_history_preserve_family(self):
+        from alfred.research_memory import recent_replay_results
+        self.prepare([100+i for i in range(14)])
+        args=self.args()
+        del args["period"]
+        args.update(family="breakout",training_bars=7,period_a=2,period_b=3)
+        with tempfile.TemporaryDirectory() as tmp, Store(Path(tmp)/"db") as store:
+            broker=Mock(config=self.market.config)
+            model=Mock(side_effect=[
+                dict(type="tool",name="strategy_holdout",id="run",arguments=args),
+                dict(type="finish",summary="done")])
+            self.assertEqual(ScheduledAgent(store,broker,self.market,"fixture",lambda:model).run("new").status,"completed")
+            self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"ok")
+            result=recent_replay_results(store,"ABC","*",5)["evaluations"][0]
+            self.assertEqual(result["tool"],"strategy_holdout")
+            self.assertEqual(result["parameters"]["family"],"breakout")
+            broker.submit_limit_order.assert_not_called()

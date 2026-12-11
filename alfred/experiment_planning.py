@@ -5,7 +5,7 @@ import re
 import sqlite3
 
 from alfred.market_tools import _symbol, _time, _TIMEFRAMES, _limit
-from alfred.research_memory import _replay_summary, _REPLAY_TOOLS
+from alfred.research_memory import _replay_summary, _SMA_REPLAY_TOOLS
 from alfred.experiment_index import oldest_exact_attempts
 
 SCAN_LIMIT = 100
@@ -22,7 +22,7 @@ def _stamp(value):
 
 
 def _canonical(tool, args, now):
-    if tool not in _REPLAY_TOOLS or not isinstance(args,dict):
+    if tool not in _SMA_REPLAY_TOOLS or not isinstance(args,dict):
         raise ValueError("Invalid experiment method")
     fields={"symbol","timeframe","start","end","cost_bps"}
     if tool=="sma_replay":
@@ -72,7 +72,7 @@ def inspect_replay_experiment(store, *, tool, symbol, timeframe, start, end,
     now=datetime.now(timezone.utc) if now is None else now
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Timezone required")
-    if tool not in _REPLAY_TOOLS:
+    if tool not in _SMA_REPLAY_TOOLS:
         raise ValueError("Invalid experiment method")
     optional=dict(period=period,training_bars=training_bars,test_bars=test_bars,
                   period_a=period_a,period_b=period_b)
