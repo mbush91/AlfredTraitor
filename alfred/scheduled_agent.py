@@ -359,8 +359,19 @@ class ScheduledAgent:
             "thresholds; an assessed pass is not proof of independence or trading approval. "
             "No provider calls. Repeat assessment revalidates the stored evidence digest.",
             "memory_write", {"plan_id": Argument("string",64)}, experiments.assess))
+        self.registry.register(ToolSpec(
+            "list_experiment_plans",
+            "Discover experiment plans by status=pending (no persisted assessment), assessed "
+            "(has persisted assessment), or * for all. Use after_plan_id='-' initially, then "
+            "next_after_plan_id until null; limit 1-10, byte bounded. Pending stages distinguish "
+            "awaiting_attempt, awaiting_terminal_attempt, ready_for_assessment and incomplete "
+            "coverage. Assessed results revalidate original evidence. Unavailable is not a "
+            "pass or failure. Read-only; no execution or provider calls. Retrieve exact parameters "
+            "using read_experiment_plan and assess a ready plan using assess_experiment_plan.",
+            "memory_read", {"status": Argument("string",16), "after_plan_id": Argument("string",64),
+                            "limit": Argument("integer")}, experiments.list_plans))
         backlog = ResearchBacklog(store)
-        self.startup_context = lambda: startup_briefing(store, backlog, hypotheses)
+        self.startup_context = lambda: startup_briefing(store, backlog, hypotheses, experiments)
         self.registry.register(ToolSpec(
             "record_research_task",
             "Record or update a persistent research task. Use a stable lowercase task_id, "
