@@ -1,5 +1,5 @@
 """Validate operator configuration without starting providers or touching storage."""
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import json
 import os
 
@@ -37,6 +37,7 @@ def configuration_report(config):
         "mode": "test",
         "monitor_enabled": settings.monitor_enabled,
         "agent_enabled": settings.agent_enabled,
+        "agent_limits": asdict(settings.agent_limits),
         "paper_execution_enabled": settings.paper_execution_enabled,
         "sec_enabled": config.sec is not None,
         "provider_connectivity_verified": False,

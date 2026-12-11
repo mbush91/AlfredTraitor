@@ -85,3 +85,22 @@ class PreflightTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("private-key", result.stdout + result.stderr)
             self.assertFalse(self.path.parent.exists())
+
+    def test_agent_limits_defaults_overrides_and_redacted_report(self):
+        expected = dict(max_turns=8,max_calls=6,max_result_bytes=8192,max_context_bytes=65536)
+        self.assertEqual(configuration_report(DeploymentConfig.from_env(self.env))["agent_limits"],expected)
+        env=dict(self.research_env(),AI_MAX_TURNS="12",AI_MAX_TOOL_CALLS="9",
+                 AI_MAX_RESULT_BYTES="4096",AI_MAX_CONTEXT_BYTES="32768")
+        config=DeploymentConfig.from_env(env)
+        expected=dict(max_turns=12,max_calls=9,max_result_bytes=4096,max_context_bytes=32768)
+        self.assertEqual(configuration_report(config)["agent_limits"],expected)
+        self.assertEqual(vars(config.settings.agent_limits),expected)
+        self.assertFalse(self.path.parent.exists())
+
+    def test_agent_limits_reject_explicit_invalid_values_even_when_disabled(self):
+        for key,maximum in (("AI_MAX_TURNS",64),("AI_MAX_TOOL_CALLS",64),
+                            ("AI_MAX_RESULT_BYTES",65536),("AI_MAX_CONTEXT_BYTES",262144)):
+            for value in ("", "0", "-1", "1.5", "NaN", " 3", "+3", str(maximum+1)):
+                with self.subTest(key=key,value=value), self.assertRaises(ValueError):
+                    DeploymentConfig.from_env(dict(self.env,**{key:value}))
+        self.assertFalse(self.path.parent.exists())

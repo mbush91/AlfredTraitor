@@ -2,7 +2,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 import os
+import re
 from alfred.risk import RiskSettings
+from alfred.agent_runtime import AgentLimits
 
 @dataclass(frozen=True)
 class Settings:
@@ -13,6 +15,7 @@ class Settings:
     monitor_enabled: bool = False
     agent_enabled: bool = False
     risk_settings: RiskSettings = RiskSettings()
+    agent_limits: AgentLimits = AgentLimits()
 
     @property
     def paper_execution_enabled(self):
@@ -47,4 +50,18 @@ class Settings:
         risk = RiskSettings.from_env(env)
         if risk.enabled and agent != "true":
             raise ValueError("PAPER_EXECUTION_ENABLED requires AI_AGENT_ENABLED=true")
-        return cls(mode, interval, model, Path(path), monitor == "true", agent == "true", risk)
+        def bounded_integer(key, default, maximum):
+            raw = env.get(key, str(default))
+            if (not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,6}", raw)
+                    or not 1 <= int(raw) <= maximum):
+                raise ValueError(f"{key} must be an integer between 1 and {maximum}")
+            return int(raw)
+
+        defaults = AgentLimits()
+        limits = AgentLimits(
+            max_turns=bounded_integer("AI_MAX_TURNS", defaults.max_turns, 64),
+            max_calls=bounded_integer("AI_MAX_TOOL_CALLS", defaults.max_calls, 64),
+            max_result_bytes=bounded_integer("AI_MAX_RESULT_BYTES", defaults.max_result_bytes, 65536),
+            max_context_bytes=bounded_integer("AI_MAX_CONTEXT_BYTES", defaults.max_context_bytes, 262144),
+        )
+        return cls(mode, interval, model, Path(path), monitor == "true", agent == "true", risk, limits)
