@@ -296,3 +296,30 @@ class PaperFIFOTests(unittest.TestCase):
                 journal.register(replacement_client_id("filled"),"ABC","buy","1","1000",
                                  replacement_of="filled")
             self.assertEqual(store.connection.execute("SELECT count(*) FROM paper_replacement_lineage").fetchone()[0],0)
+
+    def test_hypothesis_review_preserves_actual_local_fifo_outcomes(self):
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.hypotheses(store)
+            b=self.tagged_order(store,journal,"buy","buy","2","10")
+            s=self.tagged_order(store,journal,"sell","sell","1","15")
+            self.collect(store,[self.fill(b,"buy","2","10","2","0","01"),
+                                self.fill(s,"sell","1","15","1","0","02")])
+            self.broker.reset_mock()
+            model=Mock(side_effect=[
+                dict(type="tool",name="review_hypothesis",id="review",
+                    arguments=dict(name="trend",version=1,symbol="ABC",
+                                   evaluation_limit=5,history_limit=100)),
+                dict(type="finish",summary="done")])
+            self.assertEqual(ScheduledAgent(store,self.broker,self.market,"fixture",
+                lambda:model).run("review").status,"completed")
+            obs=model.call_args.args[0]["observations"][0]
+            self.assertEqual(obs["status"],"ok")
+            report=obs["result"]
+            self.assertEqual(report["evaluations"],[])
+            self.assertEqual(report["paper"],self.strategy_report(store))
+            self.assertEqual(Decimal(report["paper"]["hypothesis_fifo_gross_pnl_usd"]),Decimal("5"))
+            self.assertEqual(Decimal(report["paper"]["remaining_cost_basis_usd"]),Decimal("10"))
+            self.assertFalse(report["strategy_validated"])
+        self.broker.account.assert_not_called()
+        self.broker.submit_limit_order.assert_not_called()
