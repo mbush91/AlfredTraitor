@@ -259,7 +259,7 @@ class HypothesisJournal:
                     a.arguments_json, a.result_json, c.model, c.finished_at
                 FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
                 WHERE a.cycle_id=? AND a.call_id=? AND a.status='ok'
-                    AND a.tool IN ('sma_holdout','sma_walk_forward')
+                    AND a.tool IN ('sma_holdout','sma_walk_forward','strategy_holdout','strategy_walk_forward')
                     AND c.finished_at IS NOT NULL AND c.status != 'running'""",
                 (evidence_cycle_id, evidence_call_id)).fetchone()
             if source is None:
@@ -356,7 +356,7 @@ class HypothesisJournal:
             for row in rows[:evaluation_limit]:
                 if (row["evidence_status"] != "ok" or row["finished_at"] is None
                         or row["cycle_status"] == "running"
-                        or row["tool"] not in ("sma_holdout", "sma_walk_forward")):
+                        or row["tool"] not in ("sma_holdout", "sma_walk_forward", "strategy_holdout", "strategy_walk_forward")):
                     raise ValueError("Linked evaluation no longer eligible")
                 evidence = _replay_summary(row, symbol)
                 digest = hashlib.sha256(json.dumps(
