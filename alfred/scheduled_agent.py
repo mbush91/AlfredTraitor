@@ -17,6 +17,7 @@ from alfred.research_memory import (cycle_research_evidence, recent_replay_resul
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
 from alfred.research_backlog import ResearchBacklog
+from alfred.experiment_planning import inspect_replay_experiment
 from alfred.startup_briefing import startup_briefing
 from alfred.risk import OrderProposal, RiskSettings
 
@@ -106,6 +107,24 @@ class ScheduledAgent:
             "memory_read", {"symbol": Argument("string",16), "tool": Argument("string",64),
                             "limit": Argument("integer")},
             lambda **args: recent_replay_results(store, **args)))
+        self.registry.register(ToolSpec(
+            "inspect_replay_experiment",
+            "Before spending research resources, optionally inspect a proposed SMA replay, holdout "
+            "or walk-forward experiment against the latest 100 local replay attempts for its symbol. "
+            "Use tool=sma_replay, sma_holdout or sma_walk_forward, exact symbol, timeframe, "
+            "start/end RFC3339 (at most microseconds), cost_bps, and the actual method parameters; "
+            "set unused period/training_bars/test_bars/period_a/period_b fields to 0. "
+            "Reports equivalent requested parameters and overlapping windows across timeframes, "
+            "including failed and unfinished attempts. Reuse eligible terminal results where useful; "
+            "overlap is not proof of actual data reuse, and absence is not independent validation. "
+            "Counts are bounded, not all-history guarantees. No provider refresh or trade authority.",
+            "memory_read", {"tool": Argument("string",64), "symbol": Argument("string",16),
+                "timeframe": Argument("string",8), "start": Argument("string",40),
+                "end": Argument("string",40), "period": Argument("integer"),
+                "training_bars": Argument("integer"), "test_bars": Argument("integer"),
+                "period_a": Argument("integer"), "period_b": Argument("integer"),
+                "cost_bps": Argument("integer")},
+            lambda **args: inspect_replay_experiment(store, now=now(), **args)))
         self.registry.register(ToolSpec(
             "technical_indicators",
             "Compute SMA, EMA, Wilder RSI, sample volatility of simple returns, volume ratio "
