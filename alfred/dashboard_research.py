@@ -28,7 +28,8 @@ def _project_replay(evidence):
     item.update(start=_time(evidence["start"]).isoformat(),
                 end=_time(evidence["end"]).isoformat(),
                 finished_at=_time(evidence["finished_at"]).isoformat(),
-                cost_bps=evidence["parameters"]["cost_bps"])
+                cost_bps=evidence["parameters"]["cost_bps"],
+                family=evidence["parameters"].get("family","sma"))
     return item
 
 
@@ -44,7 +45,7 @@ def _recent_replays(db,tables):
             a.arguments_json,a.result_json,c.model,c.finished_at
             FROM agent_calls a JOIN agent_cycles c ON a.cycle_id=c.cycle_id
             WHERE a.status='ok' AND c.finished_at IS NOT NULL AND c.status!='running'
-            AND a.tool IN ('sma_replay','sma_holdout','sma_walk_forward')
+            AND a.tool IN ('sma_replay','sma_holdout','sma_walk_forward','strategy_replay','strategy_holdout','strategy_walk_forward')
             ORDER BY c.finished_at DESC,a.cycle_id DESC,a.sequence DESC LIMIT ?""",
             (LIMIT+1,)).fetchall()
         report.update(status="ok" if rows else "not_observed",truncated=len(rows)>LIMIT)
