@@ -6,6 +6,7 @@ import sqlite3
 
 from alfred.market_tools import _symbol, _time, _TIMEFRAMES, _limit
 from alfred.research_memory import _replay_summary, _REPLAY_TOOLS
+from alfred.experiment_index import oldest_exact_attempts
 
 SCAN_LIMIT = 100
 MATCH_LIMIT = 5
@@ -87,7 +88,8 @@ def inspect_replay_experiment(store, *, tool, symbol, timeframe, start, end,
                 candidate=dict(tool=tool,arguments=candidate),status="no_overlap_observed",
                 scanned_count=0,scan_truncated=False,invalid_attempt_count=0,
                 exact_attempt_count=0,exact_success_count=0,overlap_count=0,
-                matches=[],matches_truncated=False)
+                matches=[],matches_truncated=False,exact_history_status="not_observed",
+                oldest_exact_attempt=None)
     db=store.connection
     db.execute("SAVEPOINT experiment_inspection")
     try:
@@ -97,6 +99,25 @@ def inspect_replay_experiment(store, *, tool, symbol, timeframe, start, end,
             return report
         if tables!={"agent_calls","agent_cycles"}:
             return dict(report,status="coverage_incomplete")
+        exact_history=oldest_exact_attempts(db,tool,candidate,now,canonical=_canonical,stamp=_stamp)
+        if exact_history is None:
+            report["exact_history_status"]="coverage_incomplete"
+        elif exact_history:
+            oldest=exact_history[0][1]
+            report["exact_history_status"]="observed"
+            item=dict(cycle_id=oldest["cycle_id"],call_id=oldest["call_id"],
+                      sequence=oldest["sequence"],evidence_status="not_successful")
+            if oldest["cycle_status"]=="running" or oldest["finished_at"] is None:
+                item["evidence_status"]="cycle_unfinished"
+            elif oldest["status"]=="ok":
+                try:
+                    evidence=_replay_summary(oldest,symbol)
+                    item.update(evidence_status="ok",strategy_return_ratio=evidence["strategy_return_ratio"],
+                                benchmark_return_ratio=evidence["benchmark_return_ratio"],
+                                feed=evidence["feed"])
+                except (ValueError,TypeError,KeyError,ArithmeticError):
+                    item["evidence_status"]="unavailable"
+            report["oldest_exact_attempt"]=item
         # Include malformed/unknown-symbol replay rows as uncertainty, not as
         # evidence that a candidate is novel. Restrict the history to replay tools.
         rows=db.execute("""SELECT a.cycle_id,a.call_id,a.sequence,a.tool,a.status,
@@ -150,13 +171,13 @@ def inspect_replay_experiment(store, *, tool, symbol, timeframe, start, end,
             matches.append(item)
         # Prefer exact reusable evidence, then other exact attempts, then overlaps.
         matches.sort(key=lambda item:(item["relation"]!="exact",item["evidence_status"]!="ok"))
-        if report["exact_success_count"]:
+        if report["exact_success_count"] or (report["oldest_exact_attempt"] or {}).get("evidence_status")=="ok":
             report["status"]="exact_success_observed"
-        elif report["exact_attempt_count"]:
+        elif report["exact_attempt_count"] or report["exact_history_status"]=="observed":
             report["status"]="exact_attempt_observed"
         elif report["overlap_count"]:
             report["status"]="overlap_observed"
-        elif report["scan_truncated"] or report["invalid_attempt_count"]:
+        elif report["scan_truncated"] or report["invalid_attempt_count"] or report["exact_history_status"]=="coverage_incomplete":
             report["status"]="coverage_incomplete"
         report["matches_truncated"]=len(matches)>MATCH_LIMIT
         for item in matches[:MATCH_LIMIT]:
