@@ -56,9 +56,12 @@ def _recent_cycle_summaries(store, limit):
 
 class ScheduledAgent:
     def __init__(self, store, broker, market, model_name, model_factory,
-                 risk_settings=RiskSettings(), now=_now, sec=None):
+                 risk_settings=RiskSettings(), now=_now, sec=None, limits=AgentLimits()):
         if not isinstance(risk_settings, RiskSettings):
             raise ValueError("Risk settings required")
+        if not isinstance(limits, AgentLimits):
+            raise ValueError("Agent limits required")
+        self.limits = limits
         self.store = store
         self.registry = build_read_registry(broker, market, store)
         self.model_name = model_name
@@ -442,5 +445,5 @@ class ScheduledAgent:
             return adapter(request)
 
         runtime = AgentRuntime(self.store, self.registry, model, self.model_name,
-                               self.permissions, AgentLimits(), startup_context=self.startup_context)
+                               self.permissions, self.limits, startup_context=self.startup_context)
         return runtime.run(cycle_id)
