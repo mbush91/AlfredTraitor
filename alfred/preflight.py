@@ -38,6 +38,7 @@ def configuration_report(config):
         "monitor_enabled": settings.monitor_enabled,
         "agent_enabled": settings.agent_enabled,
         "agent_limits": asdict(settings.agent_limits),
+        "adaptive_cadence": asdict(settings.adaptive_cadence),
         "paper_execution_enabled": settings.paper_execution_enabled,
         "sec_enabled": config.sec is not None,
         "provider_connectivity_verified": False,

@@ -15,6 +15,7 @@ from alfred.ai_budget import DailyBudget
 from alfred.scheduled_agent import ScheduledAgent
 from alfred.health import Heartbeat, wait_until
 from alfred.scheduler_lock import SchedulerBusy, SchedulerLock
+from alfred.adaptive_schedule import AdaptiveSchedule
 
 def main():
     parser = argparse.ArgumentParser()
@@ -54,20 +55,38 @@ def run_scheduler(config, once, database_path):
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
                                    model_settings.model, lambda: OpenAIAgent(model_settings, daily_budget=budget),
                                    risk_settings=settings.risk_settings, sec=sec, limits=settings.agent_limits)
+        cadence = (AdaptiveSchedule(store, settings.adaptive_cadence, settings.interval_seconds)
+                   if settings.adaptive_cadence.enabled else None)
         while not stop.is_set():
             heartbeat.mark("busy")
             now = int(time.time())
             interval = settings.interval_seconds
-            cycle_id = f"scheduled:{interval}:{now // interval}"
+            if cadence is None:
+                cycle_id = f"scheduled:{interval}:{now // interval}"
+                due = ((now // interval) + 1) * interval
+            else:
+                cycle_id, due = cadence.reserve(now)
+                if cycle_id is None:
+                    if once:
+                        break
+                    wait_until(stop, due, heartbeat)
+                    continue
             if agent is None or monitor is not None:
                 recorded = run_monitored_cycle(engine, cycle_id, monitor)
                 logging.info("mode=%s cycle=%s recorded=%s", settings.mode, cycle_id, recorded)
             if agent is not None and not stop.is_set():
                 result = agent.run(cycle_id)
                 logging.info("mode=%s cycle=%s agent_status=%s", settings.mode, cycle_id, result.status)
+            if cadence is not None:
+                finished = int(time.time())
+                delay, reason = cadence.choose(
+                    finished, config.model.daily_budget if agent is not None else None,
+                    config.model.budget if agent is not None else None)
+                due = cadence.finish(cycle_id, finished, delay, reason)
+                logging.info("cycle=%s adaptive_delay=%s reason=%s", cycle_id, delay, reason)
             if once:
                 break
-            wait_until(stop, ((now // interval) + 1) * interval, heartbeat)
+            wait_until(stop, due, heartbeat)
     heartbeat.mark("stopped")
 
 if __name__ == "__main__":
