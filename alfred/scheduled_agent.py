@@ -8,7 +8,7 @@ from alfred.agent_runtime import AgentLimits, AgentRuntime, Argument, ToolSpec
 from alfred.market_tools import build_read_registry
 from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
-from alfred.replay import sma_replay, sma_holdout
+from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history
 from alfred.research_memory import cycle_research_evidence
@@ -111,6 +111,21 @@ class ScheduledAgent:
                          "training_bars": Argument("integer"), "period_a": Argument("integer"),
                          "period_b": Argument("integer"), "cost_bps": Argument("integer")},
             lambda **args: sma_holdout(market, **args)))
+        self.registry.register(ToolSpec(
+            "sma_walk_forward",
+            "Compare two distinct SMA periods (2-50) by rolling training-only selection, then "
+            "evaluate the winner on each of 2-5 consecutive disjoint test windows. Use a complete "
+            "page of up to 100 raw bars, training_bars greater than both periods, test_bars 1-49, "
+            "cost_bps 0-1000 per side, supported timeframe and RFC3339 start/end. Trailing "
+            "training bars warm up each test; each test starts in cash and liquidates at its final "
+            "close. Compounded segmented returns compare matched buy-and-hold and cash. "
+            "Repeated hypothesis selection on historical data can overfit; not strategy approval.",
+            "analysis", {"symbol": Argument("string",16), "timeframe": Argument("string",8),
+                         "start": Argument("string",40), "end": Argument("string",40),
+                         "training_bars": Argument("integer"), "test_bars": Argument("integer"),
+                         "period_a": Argument("integer"), "period_b": Argument("integer"),
+                         "cost_bps": Argument("integer")},
+            lambda **args: sma_walk_forward(market, **args)))
         self.registry.register(ToolSpec(
             "portfolio_performance",
             "Analyze the latest 2-100 durable paper portfolio equity snapshots. "
