@@ -115,10 +115,10 @@ class ScheduledAgent:
             "Use tool=sma_replay, sma_holdout or sma_walk_forward, exact symbol, timeframe, "
             "start/end RFC3339 (at most microseconds), cost_bps, and the actual method parameters; "
             "set unused period/training_bars/test_bars/period_a/period_b fields to 0. "
-            "Reports equivalent requested parameters and overlapping windows across timeframes, "
+            "Reports all-history oldest exact attempt plus recent equivalent parameters and overlapping windows, "
             "including failed and unfinished attempts. Reuse eligible terminal results where useful; "
             "overlap is not proof of actual data reuse, and absence is not independent validation. "
-            "Counts are bounded, not all-history guarantees. No provider refresh or trade authority.",
+            "Recent counts are bounded; exact-history coverage may be incomplete. No provider refresh or trade authority.",
             "memory_read", {"tool": Argument("string",64), "symbol": Argument("string",16),
                 "timeframe": Argument("string",8), "start": Argument("string",40),
                 "end": Argument("string",40), "period": Argument("integer"),

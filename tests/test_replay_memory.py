@@ -682,3 +682,82 @@ class ReplayMemoryTests(unittest.TestCase):
             self.assertEqual(store.connection.execute("SELECT count(*) FROM experiment_assessments").fetchone()[0],1)
         self.market.bars.assert_not_called()
         self.broker.account.assert_not_called()
+
+    def seed_many_distinct_attempts(self,store,count=120):
+        # Legacy journal fixtures: same symbol and method, distinct windows,
+        # including enough rows to exceed the previous 100-attempt ceiling.
+        with store.connection:
+            store.connection.execute("INSERT INTO agent_cycles VALUES (?,?,?,?,?,?)",
+                ("legacy-history","fixture","completed","","2026-12-01T14:00:00Z",
+                 "2026-12-01T15:00:00Z"))
+            for n in range(count):
+                args=dict(self.args(),training_bars=6,period_a=2,period_b=3,
+                    start=(self.start-timedelta(days=n+1)).isoformat(),
+                    end=(self.start-timedelta(days=n+1)+timedelta(minutes=12)).isoformat())
+                store.connection.execute("INSERT INTO agent_calls VALUES (?,?,?,?,?,?,?,?)",
+                    ("legacy-history",f"old-{n}",n,"sma_holdout","tool_error",json.dumps(args),
+                     "null","2026-12-01T14:59:00Z"))
+
+    def test_indexed_plan_history_scales_and_migrates_existing_calls(self):
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            # Simulate a pre-index database with legacy attempts.
+            with store.connection:
+                for name in ("replay_candidate_lookup_v1","replay_unknown_scope_v1"):
+                    store.connection.execute("DROP INDEX IF EXISTS "+name)
+            self.seed_many_distinct_attempts(store)
+        with Store(self.path) as store:
+            model=self.run_cycle(store,"plan",[("record_experiment_plan",self.plan_args())])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],"recorded")
+            indexes={r[1] for r in store.connection.execute("PRAGMA index_list(agent_calls)")}
+            self.assertIn("replay_candidate_lookup_v1",indexes)
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM agent_calls WHERE cycle_id='legacy-history'").fetchone()[0],120)
+            self.run_cycle(store,"first",[self.planned_replay()])
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET status='tool_error',result_json='null' WHERE cycle_id='first'")
+            self.run_cycle(store,"second",[self.planned_replay()])
+            model=self.run_cycle(store,"review",[("assess_experiment_plan",dict(plan_id="test-plan"))])
+            result=model.call_args.args[0]["observations"][0]["result"]
+            self.assertEqual(result["status"],"first_attempt_unsuccessful")
+            self.assertEqual(result["evidence_cycle_id"],"first")
+            self.assertIsNone(result["criteria_met"])
+
+    def test_indexed_exact_lookup_finds_old_offset_equivalent_attempt(self):
+        from alfred.experiment_planning import inspect_replay_experiment
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            self.seed_many_distinct_attempts(store)
+            # The local timestamp date differs from the equivalent UTC date.
+            prior=dict(self.args(),start="2026-11-30T23:30:00-15:00",
+                end="2026-11-30T23:42:00-15:00",training_bars=6,period_a=3,period_b=2)
+            with store.connection:
+                store.connection.execute("INSERT INTO agent_calls VALUES (?,?,?,?,?,?,?,?)",
+                    ("legacy-history","old-exact",121,"sma_holdout","tool_error",json.dumps(prior),
+                     "null","2026-12-01T14:58:00Z"))
+            model=self.run_cycle(store,"retro",[("record_experiment_plan",self.plan_args())])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],"prior_exact_attempt")
+            args=dict(self.args(),tool="sma_holdout",period=0,training_bars=6,
+                      test_bars=0,period_a=2,period_b=3)
+            report=inspect_replay_experiment(store,**args,now=self.market.now.return_value)
+            self.assertTrue(report["scan_truncated"])
+            self.assertEqual(report["exact_history_status"],"observed")
+            self.assertEqual(report["oldest_exact_attempt"]["call_id"],"old-exact")
+            self.assertEqual(report["status"],"exact_attempt_observed")
+
+    def test_indexed_history_unknown_scope_and_readonly_dashboard(self):
+        from alfred.dashboard import dashboard_data
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            self.seed_many_distinct_attempts(store)
+            model=self.run_cycle(store,"plan",[("record_experiment_plan",self.plan_args())])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],"recorded")
+            self.run_cycle(store,"first",[self.planned_replay()])
+            self.assertEqual(dashboard_data(self.path)["experiment_lifecycle"]["items"][0]["status"],"ready_for_assessment")
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM experiment_assessments").fetchone()[0],0)
+            with store.connection:
+                store.connection.execute("INSERT INTO agent_calls VALUES (?,?,?,?,?,?,?,?)",
+                    ("legacy-history","invalid",122,"sma_holdout","tool_error","bad-secret",
+                     "null","2026-12-01T14:59:00Z"))
+            model=self.run_cycle(store,"review",[("assess_experiment_plan",dict(plan_id="test-plan"))])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],"coverage_incomplete")
+            self.assertNotIn("bad-secret",str(dashboard_data(self.path)["experiment_lifecycle"]))

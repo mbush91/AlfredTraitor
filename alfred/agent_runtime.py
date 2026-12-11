@@ -5,6 +5,8 @@ import json
 import re
 from types import MappingProxyType
 
+from alfred.experiment_index import initialize_replay_indexes
+
 
 _CAPABILITIES = frozenset({"research", "portfolio_read", "memory_read", "memory_write", "analysis", "paper_execution"})
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
@@ -127,6 +129,8 @@ class AgentRuntime:
                 tool TEXT NOT NULL, status TEXT NOT NULL, arguments_json TEXT NOT NULL,
                 result_json TEXT NOT NULL, created_at TEXT NOT NULL,
                 PRIMARY KEY(cycle_id,call_id), UNIQUE(cycle_id,sequence))""")
+
+            initialize_replay_indexes(self.db)
 
             self.db.execute("""CREATE TABLE IF NOT EXISTS agent_cycle_startup_context (
                 cycle_id TEXT PRIMARY KEY REFERENCES agent_cycles(cycle_id),

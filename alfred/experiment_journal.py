@@ -5,10 +5,10 @@ import hashlib
 import json
 
 from alfred.experiment_planning import _canonical, _stamp
+from alfred.experiment_index import oldest_exact_attempts
 from alfred.hypotheses import _name, _integer, _MAX_VERSION
 from alfred.research_memory import _replay_summary
 
-SCAN_LIMIT = 100
 LIST_MAX_BYTES = 6000
 
 
@@ -82,31 +82,8 @@ class ExperimentJournal:
         return row
 
     def _attempts(self,plan,now):
-        # Scan exact method/symbol across timeframes and all statuses. Unknown
-        # malformed scopes make coverage incomplete; do not certify novelty.
-        rows=self.db.execute("""SELECT a.*,c.status AS cycle_status,c.finished_at,c.model
-            FROM agent_calls a LEFT JOIN agent_cycles c ON c.cycle_id=a.cycle_id
-            WHERE a.tool=? AND CASE WHEN json_valid(a.arguments_json) THEN
-                (json_type(a.arguments_json,'$.symbol') IS NOT 'text'
-                 OR json_extract(a.arguments_json,'$.symbol')=?) ELSE 1 END
-            AND a.status NOT IN ('unavailable','invalid_arguments')
-            ORDER BY a.created_at,a.cycle_id,a.sequence LIMIT ?""",
-            (plan["tool"],plan["arguments"]["symbol"],SCAN_LIMIT+1)).fetchall()
-        if len(rows)>SCAN_LIMIT:
-            return None
-        exact=[]
-        for row in rows:
-            try:
-                args=_canonical(row["tool"],json.loads(row["arguments_json"]),now)
-                stamp=_stamp(row["created_at"])
-                if row["cycle_status"] is None or not _integer(row["sequence"],0,1000000):
-                    raise ValueError("Invalid experiment reference")
-            except (ValueError,TypeError,KeyError,ArithmeticError):
-                return None
-            if args==plan["arguments"]:
-                exact.append((stamp,row))
-        exact.sort(key=lambda pair:(pair[0],pair[1]["cycle_id"],pair[1]["sequence"]))
-        return exact
+        return oldest_exact_attempts(self.db,plan["tool"],plan["arguments"],now,
+                                     canonical=_canonical,stamp=_stamp)
 
     def record(self,cycle_id,call_id,**args):
         now=self.now()
