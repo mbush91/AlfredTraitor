@@ -285,3 +285,52 @@ Use a trusted local filesystem; do not infer distributed lock correctness
 from a same-process test. A forced process kill may leave a private scratch
 directory; remove it only after verifying the probe is no longer running.
 Configuration-only preflight remains side-effect free.
+
+
+## AI generation spending diagnostics
+
+The existing operational status command includes an `ai_budget` section:
+
+```sh
+docker compose exec -T alfred python -m alfred.operational_status
+docker compose exec -T alfred python -m alfred.operational_alerts
+```
+
+Amounts are exact USD decimal strings (nine decimal places). For the current
+UTC reservation day, `settled_usd` is estimated cost based on confirmed
+provider token usage, `unsettled_usd` is the maximum estimated cost still
+reserved, and `accounted_usd` is their sum. The current effective daily
+cap is rounded down exactly as in the enforcement ledger. Remaining
+allowance is clamped to zero. With AI disabled, historical observations
+remain visible, but the configured cap and remaining allowance are null.
+A missing ledger is not observed, not zero. An initialized empty ledger
+reports zero. The report shares a single read-only SQLite snapshot with
+other operational evidence, does not initialize a missing ledger, and
+never queries provider billing or exposes individual reservations or keys.
+
+The existing alert probe also reports these fixed codes:
+
+- `ai_budget_unobserved`: enabled research has no initialized ledger.
+- `ai_daily_budget_reached`: accounted cost meets or exceeds the current
+  configured daily cap. A smaller remaining amount can still be insufficient
+  for a new request even before this alert fires.
+- `ai_budget_unsettled`: prior-day unsettled reservations or more current-day
+  unsettled reservations than the one allowed for an apparently healthy,
+  recent active cycle. This is a heuristic, not proof of a failed request.
+  A request crossing UTC midnight can trigger a transient prior-day alert.
+- `ai_budget_clock_rollback`: a reserved UTC day is ahead of the probe's
+  clock. Remaining allowance and cap comparison are withheld.
+
+The last two alerts apply even when AI research is disabled. Malformed
+ledger evidence fails the probe rather than reporting zero. When research
+is enabled the commands use the same model settings parser as the scheduler;
+invalid settings return a sanitized failure. Inspect the running container
+for its effective configuration; when inspecting a separate historical
+database, the current environment may not reflect its previous limits.
+
+An exhausted cap or unsettled reservation is not permission to increase the
+cap or edit/delete the ledger. Compare actual provider usage independently
+and investigate uncertain calls and clock problems. Local amounts are
+estimates, exclude other callers and untracked historical usage, and are
+not provider billing or trade readiness verification. No paid API calls
+are made by these probes.

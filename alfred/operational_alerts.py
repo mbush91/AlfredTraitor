@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from alfred.config import Settings
 from alfred.health import BUSY_TIMEOUT, healthy
+from alfred.openai_agent import OpenAISettings
 from alfred.operational_status import operational_status
 
 
@@ -61,16 +62,29 @@ def evaluate_alerts(report, settings, *, alive, now):
         alerts.append("unconfirmed_orders")
     if orders["ambiguous_cancellations"] is not None and orders["ambiguous_cancellations"] > 0:
         alerts.append("ambiguous_cancellations")
+    budget = report["ai_budget"]
+    if settings.agent_enabled and budget["limit_usd"] is not None:
+        if budget["status"] == "not_observed":
+            alerts.append("ai_budget_unobserved")
+        if budget["cap_reached"] is True:
+            alerts.append("ai_daily_budget_reached")
+    if budget["clock_rollback_detected"] is True:
+        alerts.append("ai_budget_clock_rollback")
+    if ((budget["unsettled_prior_days"] or 0) > 0
+            or (budget["unsettled_today"] or 0) > active_allowance):
+        alerts.append("ai_budget_unsettled")
     return list(dict.fromkeys(alerts))
 
 
 def main():
     try:
         settings = Settings.from_env()
-        report = operational_status(settings.database_path)
+        now = datetime.now(timezone.utc)
+        daily_limit = OpenAISettings.from_env().daily_budget if settings.agent_enabled else None
+        report = operational_status(settings.database_path, now=now, daily_limit=daily_limit)
         alerts = evaluate_alerts(report, settings,
                                  alive=healthy(os.environ.get("ALFRED_HEALTH_PATH")),
-                                 now=datetime.now(timezone.utc))
+                                 now=now)
     except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
         print(json.dumps({"alerts": ["status_unavailable"], "broker_refreshed": False,
                           "execution_readiness_verified": False}))
