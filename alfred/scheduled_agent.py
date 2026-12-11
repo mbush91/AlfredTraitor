@@ -298,8 +298,14 @@ class ScheduledAgent:
                  "qty": Argument("string", 21), "limit_price": Argument("string", 21)},
                 submit))
             def submit_tagged(cycle_id, call_id, name, version, symbol, side, qty, limit_price):
-                cid = hypotheses.reserve_order_link(cycle_id, call_id, name, version,
-                                                   symbol, side, qty, limit_price)
+                try:
+                    cid = hypotheses.reserve_order_link(cycle_id, call_id, name, version,
+                                                       symbol, side, qty, limit_price)
+                except ValueError:
+                    # This handler has not called the gateway; no brokerage write
+                    # is possible from this rejected proposal.
+                    return dict(status="denied", code="hypothesis_link_rejected",
+                                broker_status=None, client_order_id=_client_id(cycle_id, call_id))
                 result = gateway.submit(cid, OrderProposal(symbol, side, qty, limit_price))
                 return dict(asdict(result), client_order_id=cid,
                             hypothesis_name=name, hypothesis_version=version)
