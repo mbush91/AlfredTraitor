@@ -97,3 +97,26 @@ class DashboardAnalyticsTests(unittest.TestCase):
             self.assertIsNone(report["allocation"]["items"][0]["equity_ratio"])
             self.snapshot(store,1,positions=[dict(symbol="ABC",qty="1",market_value="10")]*2)
             self.assertEqual(dashboard_data(self.path,now=self.now)["allocation"]["status"],"unavailable")
+
+    def test_elapsed_spacing_constant_equity_and_model_payload_unchanged(self):
+        from alfred.performance import portfolio_performance
+        with Store(self.path) as store:
+            for n,seconds in enumerate((0,100,400)):
+                self.snapshot(store,n,seconds=seconds)
+            perf=portfolio_performance(store,100,now=self.now)
+            self.assertNotIn("series",perf)
+        html=render_dashboard(dashboard_data(self.path,now=self.now))
+        self.assertIn('points="22.00,90.00 191.00,90.00 698.00,90.00"',html)
+
+    def test_oversized_or_inconsistent_positions_do_not_report_partial_totals(self):
+        with Store(self.path) as store:
+            self.snapshot(store,0,positions=[dict(symbol=f"A{i}",qty="1",market_value="1")
+                                            for i in range(1001)])
+            report=dashboard_data(self.path,now=self.now)["allocation"]
+            self.assertEqual(report["status"],"unavailable")
+            self.assertIsNone(report["gross_market_value_usd"])
+            self.assertEqual(report["items"],[])
+            self.snapshot(store,1,positions=[dict(symbol="ABC",qty="-1",market_value="10")])
+            report=dashboard_data(self.path,now=self.now)["allocation"]
+            self.assertEqual(report["status"],"unavailable")
+            self.assertIsNone(report["net_market_value_usd"])
