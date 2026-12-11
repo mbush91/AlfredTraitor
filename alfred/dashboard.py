@@ -19,6 +19,7 @@ from alfred.performance import portfolio_performance
 from alfred.dashboard_analytics import allocation, equity_chart
 from alfred.dashboard_execution import execution_performance
 from alfred.dashboard_research import research_effectiveness
+from alfred.experiment_journal import ExperimentJournal
 
 
 def _section(db, tables, table, query, keys, limit=10):
@@ -70,6 +71,16 @@ def dashboard_data(path, *, daily_limit=None, now=None, heartbeat_path=None):
         report["allocation"] = allocation(db, now)
         report["execution_performance"] = execution_performance(db, tables)
         report["research_effectiveness"] = research_effectiveness(db, tables)
+        experiment_tables={"experiment_plans","experiment_assessments"}
+        lifecycle=dict(status="not_observed",items=[],truncated=False,strategy_validated=False)
+        if experiment_tables & tables:
+            try:
+                if not experiment_tables <= tables:
+                    raise ValueError("Incomplete experiment journal")
+                lifecycle=ExperimentJournal.read_only(local,now=lambda:now).list_plans("*","-",10)
+            except (ValueError,sqlite3.Error,TypeError,ArithmeticError):
+                lifecycle["status"]="unavailable"
+        report["experiment_lifecycle"]=lifecycle
         orders = dict(status="not_observed", items=[], truncated=False)
         if "paper_order_intents" in tables:
             try:
@@ -194,6 +205,24 @@ def _research_view(research):
             "<p>Conclusions describe historical review evidence and may be stale. Paper FIFO is local gross accounting, not verified account profit.</p>")
 
 
+def _experiment_view(section):
+    rows=[]
+    for item in section["items"]:
+        criteria=item.get("criteria",{})
+        met=item["criteria_met"]
+        rows.append(dict(item,
+            min_return=criteria.get("min_return_bps"),min_excess=criteria.get("min_excess_bps"),
+            strategy_return=_percent(item.get("strategy_return_ratio")),
+            excess_return=_percent(item.get("excess_return_ratio")),
+            outcome="Criteria met" if met is True else "Criteria not met" if met is False else "Not assessed or unavailable"))
+    return (_table(dict(section,items=rows),[
+        ("plan_id","Plan"),("name","Hypothesis"),("version","Version"),("symbol","Symbol"),
+        ("tool","Method"),("status","Lifecycle state"),("min_return","Minimum return bps"),
+        ("min_excess","Minimum excess bps"),("strategy_return","Simulated return"),
+        ("excess_return","Simulated excess"),("outcome","First-attempt outcome")])+
+        "<p>Up to ten plans in identifier order. Only persisted, revalidated assessments display criteria outcomes. A passing simulation is not strategy validation or verified independent evidence. Pending stages are local observations, not instructions to execute trades.</p>")
+
+
 def render_dashboard(report):
     ops, perf = report["operations"], report["performance"]
     alloc = report["allocation"]
@@ -256,6 +285,7 @@ def render_dashboard(report):
             ("filled_qty","Filled"),("filled_avg_price","Average fill USD"),("status","State"),
             ("cancel_attempt_status","Cancel attempt"),("updated_at","Updated UTC")])),
         ("Strategy research effectiveness",_research_view(report["research_effectiveness"])),
+        ("Experiment lifecycle",_experiment_view(report["experiment_lifecycle"])),
         ("Prioritized open research",_table(report["research_tasks"],[
             ("task_id","Task"),("symbol","Symbol"),("revision","Revision"),("priority","Priority"),
             ("goal","Goal"),("progress","Progress"),("created_at","Updated UTC")])),
