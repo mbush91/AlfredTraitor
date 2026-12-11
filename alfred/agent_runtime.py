@@ -104,7 +104,7 @@ class AgentResult:
 
 class AgentRuntime:
     """One model-selected tool per turn. Interrupted cycles are not resumed."""
-    def __init__(self, store, registry, model, model_name, permissions, limits):
+    def __init__(self, store, registry, model, model_name, permissions, limits, *, startup_context=None):
         self.db = store.connection
         self.tools = registry.snapshot()
         self.permissions = frozenset(permissions)
@@ -115,6 +115,9 @@ class AgentRuntime:
         if not isinstance(model_name, str) or not 0 < len(model_name) <= 128:
             raise ValueError("Invalid model name")
         self.model, self.model_name, self.limits = model, model_name, limits
+        if startup_context is not None and not callable(startup_context):
+            raise ValueError("Invalid startup context provider")
+        self.startup_context = startup_context
         with self.db:
             self.db.execute("""CREATE TABLE IF NOT EXISTS agent_cycles (
                 cycle_id TEXT PRIMARY KEY, model TEXT NOT NULL, status TEXT NOT NULL,
@@ -124,6 +127,10 @@ class AgentRuntime:
                 tool TEXT NOT NULL, status TEXT NOT NULL, arguments_json TEXT NOT NULL,
                 result_json TEXT NOT NULL, created_at TEXT NOT NULL,
                 PRIMARY KEY(cycle_id,call_id), UNIQUE(cycle_id,sequence))""")
+
+            self.db.execute("""CREATE TABLE IF NOT EXISTS agent_cycle_startup_context (
+                cycle_id TEXT PRIMARY KEY REFERENCES agent_cycles(cycle_id),
+                context_json TEXT NOT NULL)""")
 
     def _catalog(self):
         return [{"name":spec.name,"description":spec.description,
@@ -174,6 +181,21 @@ class AgentRuntime:
                 (cycle_id,self.model_name,_now()))
             if row.rowcount != 1:
                 return AgentResult("already_started")
+        briefing = None
+        if self.startup_context is not None and {"memory_read","portfolio_read"} <= self.permissions:
+            try:
+                raw = self.startup_context()
+                if not isinstance(raw,dict):
+                    raise ValueError("Invalid startup context")
+                encoded = _json(dict(raw,trust="untrusted"))
+                if len(encoded.encode("utf-8")) > 3500:
+                    raise ValueError("Startup context exceeds byte limit")
+                briefing = json.loads(encoded)
+                with self.db:
+                    self.db.execute("INSERT INTO agent_cycle_startup_context VALUES (?,?)",
+                                    (cycle_id,encoded))
+            except Exception:
+                return self._finish(cycle_id,"startup_context_error")
         observations = []
         seen = set()
         for turn in range(self.limits.max_turns):
@@ -183,6 +205,8 @@ class AgentRuntime:
                 "observations":observations,
                 "remaining_turns":self.limits.max_turns-turn,
                 "remaining_calls":self.limits.max_calls-len(observations)}
+            if briefing is not None:
+                request["startup_context"] = briefing
             if _size(request) > self.limits.max_context_bytes:
                 return self._finish(cycle_id,"context_budget")
             try:
