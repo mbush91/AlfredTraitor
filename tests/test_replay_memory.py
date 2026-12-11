@@ -592,3 +592,93 @@ class ReplayMemoryTests(unittest.TestCase):
                 ("memory_read",),AgentLimits()).run("restricted-plan").status,"completed")
             self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"unavailable")
             self.assertEqual(store.connection.execute("SELECT count(*) FROM experiment_plans").fetchone()[0],0)
+
+    def test_experiment_lifecycle_discovery_and_startup_reminders(self):
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            self.run_cycle(store,"plans",[
+                ("record_experiment_plan",self.plan_args(plan_id="pending",symbol="XYZ")),
+                ("record_experiment_plan",self.plan_args(plan_id="ready")),
+                self.planned_replay()])
+            self.market.reset_mock()
+            model=self.run_cycle(store,"discover",[
+                ("list_experiment_plans",dict(status="pending",after_plan_id="-",limit=5)),
+                ("assess_experiment_plan",dict(plan_id="ready")),
+                ("list_experiment_plans",dict(status="assessed",after_plan_id="-",limit=5))])
+            requests=[call.args[0] for call in model.call_args_list]
+            briefing=requests[0]["startup_context"]
+            self.assertLessEqual(len(json.dumps(briefing,ensure_ascii=True,separators=(",",":")).encode()),3500)
+            reminders=briefing["pending_experiments"]["items"]
+            self.assertEqual({r["plan_id"]:r["status"] for r in reminders},
+                             {"pending":"awaiting_attempt","ready":"ready_for_assessment"})
+            obs=requests[-1]["observations"]
+            self.assertEqual(obs[0]["status"],"ok")
+            self.assertEqual({r["plan_id"]:r["status"] for r in obs[0]["result"]["items"]},
+                             {"pending":"awaiting_attempt","ready":"ready_for_assessment"})
+            self.assertEqual(obs[1]["result"]["status"],"assessed")
+            self.assertEqual([r["plan_id"] for r in obs[2]["result"]["items"]],["ready"])
+            self.assertEqual(obs[2]["result"]["items"][0]["criteria_met"],obs[1]["result"]["criteria_met"])
+            later=self.run_cycle(store,"later",[("list_experiment_plans",
+                dict(status="pending",after_plan_id="-",limit=5))])
+            self.assertEqual([r["plan_id"] for r in later.call_args.args[0]["startup_context"]
+                              ["pending_experiments"]["items"]],["pending"])
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM experiment_assessments").fetchone()[0],1)
+        self.market.bars.assert_not_called()
+
+    def test_experiment_lifecycle_pagination_and_corrupt_assessment(self):
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            self.run_cycle(store,"plans",[
+                ("record_experiment_plan",self.plan_args(plan_id="a")),
+                ("record_experiment_plan",self.plan_args(plan_id="b",symbol="XYZ")),
+                ("record_experiment_plan",self.plan_args(plan_id="c",symbol="DEF")),
+                self.planned_replay()])
+            self.run_cycle(store,"assess",[("assess_experiment_plan",dict(plan_id="a"))])
+            with store.connection:
+                store.connection.execute("UPDATE experiment_assessments SET assessment_json='bad-secret'")
+            model=self.run_cycle(store,"list",[
+                ("list_experiment_plans",dict(status="*",after_plan_id="-",limit=2)),
+                ("list_experiment_plans",dict(status="*",after_plan_id="b",limit=2)),
+                ("list_experiment_plans",dict(status="assessed",after_plan_id="-",limit=2)),
+                ("list_experiment_plans",dict(status="bad",after_plan_id="-",limit=2))])
+            obs=model.call_args.args[0]["observations"]
+            first,second,assessed=[o["result"] for o in obs[:3]]
+            self.assertEqual(first["next_after_plan_id"],"b")
+            self.assertTrue(first["truncated"])
+            self.assertEqual([i["plan_id"] for i in first["items"]],["a","b"])
+            self.assertEqual(first["items"][0]["status"],"unavailable")
+            self.assertIsNone(first["items"][0]["criteria_met"])
+            self.assertNotIn("bad-secret",str(first))
+            self.assertEqual([i["plan_id"] for i in second["items"]],["c"])
+            self.assertIsNone(second["next_after_plan_id"])
+            self.assertEqual(assessed["items"][0]["status"],"unavailable")
+            self.assertEqual(obs[3]["status"],"tool_error")
+
+    def test_dashboard_experiment_lifecycle_shows_validated_outcome_without_writes(self):
+        from alfred.dashboard import dashboard_data, render_dashboard
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            self.run_cycle(store,"plans",[
+                ("record_experiment_plan",self.plan_args(plan_id="a",min_return_bps=1000000)),
+                ("record_experiment_plan",self.plan_args(plan_id="b",symbol="XYZ")),
+                self.planned_replay()])
+            self.run_cycle(store,"assess",[("assess_experiment_plan",dict(plan_id="a"))])
+            before=store.connection.total_changes
+            self.market.reset_mock()
+            self.broker.reset_mock()
+            report=dashboard_data(self.path)
+            lifecycle=report["experiment_lifecycle"]
+            self.assertEqual({i["plan_id"]:i["status"] for i in lifecycle["items"]},
+                             {"a":"assessed","b":"awaiting_attempt"})
+            self.assertFalse(lifecycle["items"][0]["criteria_met"])
+            self.assertEqual(lifecycle["items"][0]["criteria"]["min_return_bps"],1000000)
+            self.assertFalse(lifecycle["strategy_validated"])
+            html=render_dashboard(report)
+            self.assertIn("Experiment lifecycle",html)
+            self.assertIn("Criteria not met",html)
+            self.assertIn("awaiting_attempt",html)
+            self.assertNotIn("evidence_call_id",html)
+            self.assertEqual(store.connection.total_changes,before)
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM experiment_assessments").fetchone()[0],1)
+        self.market.bars.assert_not_called()
+        self.broker.account.assert_not_called()
