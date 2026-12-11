@@ -102,9 +102,12 @@ def run_scheduler(config, once, database_path):
                 logging.info("mode=%s cycle=%s agent_status=%s", settings.mode, cycle_id, result.status)
             if cadence is not None:
                 finished = int(time.time())
-                delay, reason = cadence.choose(
-                    finished, config.model.daily_budget if agent is not None else None,
-                    config.model.budget if agent is not None else None)
+                daily_limit = config.model.daily_budget if agent is not None else None
+                cycle_limit = config.model.budget if agent is not None else None
+                if settings.market_session_cadence_enabled:
+                    delay, reason = cadence.choose_with_session(finished, broker, daily_limit, cycle_limit)
+                else:
+                    delay, reason = cadence.choose(finished, daily_limit, cycle_limit)
                 due = cadence.finish(cycle_id, finished, delay, reason)
                 logging.info("cycle=%s adaptive_delay=%s reason=%s", cycle_id, delay, reason)
             if once:
