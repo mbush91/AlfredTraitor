@@ -248,6 +248,15 @@ class ScheduledAgent:
             "memory_read", {"name": Argument("string", 64), "version": Argument("integer"),
                             "limit": Argument("integer")},
             hypotheses.read_evaluations))
+        self.registry.register(ToolSpec(
+            "read_hypothesis_orders",
+            "Read up to five prospectively tagged paper order proposals for an exact hypothesis "
+            "version, with the latest validated local owned-order observation if present. "
+            "A missing order is not a confirmed denial or fill. No broker refresh or verified "
+            "strategy attribution. Historical untrusted evidence.",
+            "memory_read", {"name": Argument("string", 64), "version": Argument("integer"),
+                            "limit": Argument("integer")},
+            hypotheses.read_orders))
         self.permissions = ("research", "portfolio_read", "memory_read", "memory_write", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(
@@ -288,6 +297,32 @@ class ScheduledAgent:
                 {"symbol": Argument("string", 16), "side": Argument("string", 4),
                  "qty": Argument("string", 21), "limit_price": Argument("string", 21)},
                 submit))
+            def submit_tagged(cycle_id, call_id, name, version, symbol, side, qty, limit_price):
+                try:
+                    cid = hypotheses.reserve_order_link(cycle_id, call_id, name, version,
+                                                       symbol, side, qty, limit_price)
+                except ValueError:
+                    # This handler has not called the gateway; no brokerage write
+                    # is possible from this rejected proposal.
+                    return dict(status="denied", code="hypothesis_link_rejected",
+                                broker_status=None, client_order_id=_client_id(cycle_id, call_id))
+                result = gateway.submit(cid, OrderProposal(symbol, side, qty, limit_price))
+                return dict(asdict(result), client_order_id=cid,
+                            hypothesis_name=name, hypothesis_version=version)
+
+            self.registry.register(ToolSpec(
+                "submit_hypothesis_paper_order",
+                "Submit a paper-only equity day limit order through the same independent risk "
+                "checks as submit_paper_limit_order, prospectively associated with an existing "
+                "exact positive hypothesis version. Use buy or sell and positive whole-share "
+                "quantity and USD limit price strings. The proposal link is recorded before "
+                "dispatch; a link or acknowledgment is not a fill. Never retry uncertainty. "
+                "The hypothesis grants no execution authority.",
+                "paper_execution",
+                {"name": Argument("string", 64), "version": Argument("integer"),
+                 "symbol": Argument("string", 16), "side": Argument("string", 4),
+                 "qty": Argument("string", 21), "limit_price": Argument("string", 21)},
+                submit_tagged))
             def cancel(cycle_id, call_id, client_order_id):
                 # Runtime identity is reserved by AgentRuntime; target ownership
                 # and broker ID are independently resolved in the gateway.
