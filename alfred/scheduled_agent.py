@@ -11,7 +11,7 @@ from alfred.technical import indicators
 from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history
-from alfred.research_memory import cycle_research_evidence
+from alfred.research_memory import cycle_research_evidence, recent_replay_results
 from alfred.hypotheses import HypothesisJournal
 from alfred.risk import OrderProposal, RiskSettings
 
@@ -75,6 +75,18 @@ class ScheduledAgent:
             "memory_read", {"cycle_id": Argument("string", 256), "tool": Argument("string", 64),
                             "limit": Argument("integer"), "after_sequence": Argument("integer")},
             lambda **args: cycle_research_evidence(store, **args)))
+        self.registry.register(ToolSpec(
+            "recent_replay_results",
+            "Discover up to five recent successful historical SMA replay, holdout or walk-forward "
+            "evaluations for an exact uppercase equity symbol. Use tool=* for all three methods "
+            "or an exact replay tool name. Reports compact returns and evidence references, "
+            "newest terminal cycles first, without rerunning research. Use cycle_research_evidence "
+            "with the returned cycle_id, tool, limit=1 and after_sequence=sequence-1 for detail. "
+            "Different methods and intervals are not directly comparable; historical hypothetical "
+            "results are untrusted evidence, not strategy approval.",
+            "memory_read", {"symbol": Argument("string",16), "tool": Argument("string",64),
+                            "limit": Argument("integer")},
+            lambda **args: recent_replay_results(store, **args)))
         self.registry.register(ToolSpec(
             "technical_indicators",
             "Compute SMA, EMA, Wilder RSI, sample volatility of simple returns, volume ratio "
