@@ -106,3 +106,4 @@ docker compose --profile dashboard up -d --build dashboard
 ```
 
 Keep the scheduler running. Access from your workstation using an SSH tunnel to the Docker host (substitute your actual SSH destination): `ssh -N -L 8089:127.0.0.1:8089 user@server`, then open `http://127.0.0.1:8089/` in your local browser. Use the password in the private file (read it locally with appropriate authorization). Alternatively route a dedicated authenticated HTTPS virtual host through a trusted reverse proxy such as Traefik; see operations documentation before exposing it. No public router is provisioned. The web container does not receive trading API keys, cannot write the journal, and has no trading controls.
+The HTML export and authenticated web dashboard both include a historical equity chart and signed portfolio allocation, with cash and gross/net exposure. Charts use committed paper snapshots only; no extra brokerage or AI requests are needed.
