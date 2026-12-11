@@ -11,7 +11,8 @@ from alfred.technical import indicators
 from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history, paper_execution_pnl
-from alfred.fill_activities import paper_fill_activities, read_fill_ledger, paper_fifo_pnl
+from alfred.fill_activities import (paper_fill_activities, read_fill_ledger,
+                                    paper_fifo_pnl, hypothesis_fifo_pnl)
 from alfred.research_memory import (cycle_research_evidence, recent_replay_results,
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
@@ -207,6 +208,16 @@ class ScheduledAgent:
             "verified account cost basis, complete account history or net P&L. No broker refresh.",
             "analysis", {"symbol": Argument("string", 16), "limit": Argument("integer")},
             lambda **args: paper_fifo_pnl(store, **args)))
+        self.registry.register(ToolSpec(
+            "hypothesis_fifo_pnl",
+            "Calculate gross local FIFO outcomes for an exact hypothesis version and equity "
+            "symbol using all owned symbol fills (limit 1-100 orders and fills each). "
+            "Both purchase and sale must carry the requested version. Cross-version or "
+            "untagged matches involving target inventory withhold all accounting. "
+            "No verified account cost basis, net returns or strategy causality; no broker refresh.",
+            "analysis", {"name": Argument("string", 64), "version": Argument("integer"),
+                         "symbol": Argument("string", 16), "limit": Argument("integer")},
+            lambda **args: hypothesis_fifo_pnl(store, **args)))
         hypotheses = HypothesisJournal(store)
         self.registry.register(ToolSpec(
             "record_hypothesis",

@@ -4,7 +4,8 @@ import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from alfred.risk import RiskSettings
 
 from alfred.alpaca import AlpacaConfig
 from alfred import fill_activities
@@ -132,6 +133,115 @@ class PaperFIFOTests(unittest.TestCase):
             self.assertEqual(obs["status"], "ok")
             self.assertEqual(obs["trust"], "untrusted")
             self.assertEqual(Decimal(obs["result"]["owned_fifo_gross_pnl_usd"]), Decimal("-2"))
+        self.broker.account.assert_not_called()
+        self.broker.fill_activities.assert_not_called()
+        self.broker.submit_limit_order.assert_not_called()
+
+    def tagged_order(self, store, journal, cycle, side, qty, price, version=1):
+        from alfred.scheduled_agent import _client_id
+        from dataclasses import make_dataclass
+        Result = make_dataclass("Result", ["status", "code", "broker_status"])
+        cid = _client_id(cycle, "submit")
+        # Use the real agent reservation and prospective link; simulate gateway
+        # acknowledgment offline with the same durable owned-order journal.
+        def submit(actual_id, proposal):
+            self.assertEqual(actual_id, cid)
+            self.order(journal, cid, side, qty, price)
+            return Result("acknowledged", "broker_acknowledged", "filled")
+        model = Mock(side_effect=[
+            dict(type="tool", name="submit_hypothesis_paper_order", id="submit",
+                arguments=dict(name="trend", version=version, symbol="ABC", side=side,
+                               qty=qty, limit_price="1000" if side=="buy" else "1")),
+            dict(type="finish", summary="done")])
+        risk = RiskSettings.from_env({
+            "PAPER_EXECUTION_ENABLED":"true","RISK_MAX_ORDER_NOTIONAL":"500",
+            "RISK_MAX_POSITION_PCT":"10","RISK_MAX_GROSS_PCT":"50",
+            "RISK_MAX_DAILY_LOSS_PCT":"2","RISK_MAX_QUOTE_AGE_SECONDS":"10",
+            "RISK_MAX_SNAPSHOT_AGE_SECONDS":"10","RISK_MAX_PRICE_DEVIATION_PCT":"1",
+            "RISK_KILL_SWITCH_PATH":str(self.path.parent/"halt")})
+        with patch("alfred.scheduled_agent.PaperGateway") as gateway:
+            gateway.return_value.submit.side_effect = submit
+            self.assertEqual(ScheduledAgent(store, self.broker, self.market, "fixture",
+                lambda: model, risk_settings=risk).run(cycle).status, "completed")
+        self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],
+                         "acknowledged")
+        return cid
+
+    def hypotheses(self, store):
+        for version in (0, 1):
+            model = Mock(side_effect=[
+                dict(type="tool", name="record_hypothesis", id="record",
+                    arguments=dict(name="trend", expected_version=version,
+                        statement="Trend", evaluation_plan="Compare paper outcomes")),
+                dict(type="finish", summary="done")])
+            self.assertEqual(ScheduledAgent(store, self.broker, self.market, "fixture",
+                lambda: model).run("hypothesis-"+str(version)).status, "completed")
+
+    def strategy_report(self, store, version=1, limit=100):
+        return fill_activities.hypothesis_fifo_pnl(store, "trend", version, "ABC", limit)
+
+    def test_hypothesis_fifo_separates_versions_using_global_fifo(self):
+        with Store(self.path) as store:
+            journal = self.seed(store)
+            self.hypotheses(store)
+            b1 = self.tagged_order(store,journal,"b1","buy","3","10")
+            s1 = self.tagged_order(store,journal,"s1","sell","2","15")
+            b2 = self.tagged_order(store,journal,"b2","buy","2","20",2)
+            self.collect(store,[self.fill(b1,"buy","3","10","3","0","01"),
+                self.fill(s1,"sell","2","15","2","0","02"),
+                self.fill(b2,"buy","2","20","2","0","03")])
+        with Store(self.path) as store:
+            one, two = self.strategy_report(store), self.strategy_report(store,2)
+            self.assertEqual(one["status"],"hypothesis_fifo_calculated")
+            self.assertEqual(Decimal(one["hypothesis_fifo_gross_pnl_usd"]),Decimal("10"))
+            self.assertEqual(Decimal(one["remaining_qty"]),Decimal("1"))
+            self.assertEqual(Decimal(one["remaining_cost_basis_usd"]),Decimal("10"))
+            self.assertEqual(Decimal(two["remaining_cost_basis_usd"]),Decimal("40"))
+            self.assertEqual(Decimal(two["hypothesis_fifo_gross_pnl_usd"]),Decimal("0"))
+            self.assertFalse(one["strategy_attribution_verified"])
+            self.assertFalse(one["account_cost_basis_verified"])
+            self.assertFalse(one["fees_included"])
+            self.assertEqual(self.strategy_report(store,limit=1)["status"],"history_limit_exceeded")
+
+    def test_cross_version_and_untagged_matches_withhold_target_results(self):
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.hypotheses(store)
+            b=self.tagged_order(store,journal,"b","buy","2","10",1)
+            s=self.tagged_order(store,journal,"s","sell","1","15",2)
+            self.collect(store,[self.fill(b,"buy","2","10","2","0","01"),
+                                self.fill(s,"sell","1","15","1","0","02")])
+            for version in (1,2):
+                report=self.strategy_report(store,version)
+                self.assertEqual(report["status"],"mixed_hypothesis_inventory")
+                self.assertIsNone(report["hypothesis_fifo_gross_pnl_usd"])
+            self.order(journal,"untagged","sell","1","12")
+            self.collect(store,[self.fill("untagged","sell","1","12","1","0","03")])
+            self.assertIsNone(self.strategy_report(store)["remaining_cost_basis_usd"])
+
+    def test_strategy_read_only_and_missing_fill_history(self):
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.hypotheses(store)
+            self.assertEqual(self.strategy_report(store)["status"],"no_hypothesis_fills")
+            b=self.tagged_order(store,journal,"b","buy","2","10")
+            self.assertEqual(self.strategy_report(store)["status"],"incomplete_order_fills")
+            self.collect(store,[self.fill(b,"buy","2","10","2","0","01")])
+            self.broker.reset_mock()
+            model=Mock(side_effect=[
+                dict(type="tool",name="hypothesis_fifo_pnl",id="fifo",
+                    arguments=dict(name="trend",version=1,symbol="ABC",limit=100)),
+                dict(type="finish",summary="done")])
+            self.assertEqual(ScheduledAgent(store,self.broker,self.market,"fixture",
+                lambda:model).run("read-strategy").status,"completed")
+            obs=model.call_args.args[0]["observations"][0]
+            self.assertEqual(obs["status"],"ok")
+            self.assertEqual(obs["trust"],"untrusted")
+            self.assertEqual(Decimal(obs["result"]["remaining_cost_basis_usd"]),Decimal("20"))
+            with store.connection:
+                store.connection.execute("UPDATE hypothesis_order_links SET version=2")
+            with self.assertRaises(ValueError):
+                self.strategy_report(store,2)
         self.broker.account.assert_not_called()
         self.broker.fill_activities.assert_not_called()
         self.broker.submit_limit_order.assert_not_called()

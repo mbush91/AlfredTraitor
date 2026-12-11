@@ -254,6 +254,46 @@ def read_fill_ledger(store, symbol, limit):
 
 def paper_fifo_pnl(store, symbol, limit):
     """Calculate gross FIFO for the complete local owned cohort, not account basis."""
+    return _fifo(store, symbol, limit)
+
+
+def hypothesis_fifo_pnl(store, name, version, symbol, limit):
+    """Calculate only same-version matches in the global local FIFO queue."""
+    if (not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name)
+            or type(version) is not int or not 1 <= version <= 1_000_000):
+        raise ValueError("Invalid hypothesis version")
+    return _fifo(store, symbol, limit, target=(name, version))
+
+
+def _order_hypothesis(db, order):
+    """Validate a prospective tag against the reserved source call and proposal."""
+    cid = order["client_order_id"]
+    row = db.execute("""SELECT l.*, h.name AS known_name, a.arguments_json,
+            a.tool AS source_tool, a.created_at AS call_created_at, c.model AS call_model
+        FROM hypothesis_order_links l
+        LEFT JOIN strategy_hypotheses h ON h.name=l.name AND h.version=l.version
+        LEFT JOIN agent_calls a ON a.cycle_id=l.cycle_id AND a.call_id=l.call_id
+        LEFT JOIN agent_cycles c ON c.cycle_id=l.cycle_id
+        WHERE l.client_order_id=?""", (cid,)).fetchone()
+    if row is None:
+        return None
+    proposal = json.loads(row["proposal_json"])
+    expected_id = "at-" + sha256(json.dumps(
+        [row["cycle_id"], row["call_id"]], separators=(",", ":")).encode()).hexdigest()[:40]
+    if (row["known_name"] != row["name"] or cid != expected_id
+            or row["source_tool"] != "submit_hypothesis_paper_order"
+            or row["created_at"] != row["call_created_at"] or row["model"] != row["call_model"]
+            or set(proposal) != {"symbol", "side", "qty", "limit_price"}
+            or json.loads(row["arguments_json"]) != dict(name=row["name"],
+                version=row["version"], **proposal)
+            or proposal["symbol"] != order["symbol"] or proposal["side"] != order["side"]
+            or _number(proposal["qty"]) != _number(order["qty"])
+            or _number(proposal["limit_price"]) != _number(order["limit_price"])):
+        raise ValueError("Invalid prospective order provenance")
+    return row["name"], row["version"]
+
+
+def _fifo(store, symbol, limit, target=None):
     if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.]{0,15}", symbol)
             or type(limit) is not int or not 1 <= limit <= 100):
         raise ValueError("Invalid FIFO accounting query")
@@ -265,10 +305,20 @@ def paper_fifo_pnl(store, symbol, limit):
                   matched_qty=None, remaining_qty=None, matched_cost_basis_usd=None,
                   remaining_cost_basis_usd=None, gross_sale_proceeds_usd=None,
                   owned_fifo_gross_pnl_usd=None)
+    pnl_key = "owned_fifo_gross_pnl_usd"
+    if target is not None:
+        report.pop(pnl_key)
+        pnl_key = "hypothesis_fifo_gross_pnl_usd"
+        report.update(name=target[0], version=target[1], strategy_attribution_verified=False,
+                      hypothesis_fifo_gross_pnl_usd=None)
     db = store.connection
     # Keep the order and execution reads in the same SQLite read snapshot.
     db.execute("SAVEPOINT fifo_read")
     try:
+        if target is not None:
+            if db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                          target).fetchone() is None:
+                raise ValueError("Unknown hypothesis version")
         orders = _read_orders(store, limit, symbol)
         if orders["truncated"]:
             return report
@@ -333,34 +383,50 @@ def paper_fifo_pnl(store, symbol, limit):
                 report["status"] = "incomplete_order_fills"
                 return report
             if not fills:
-                report["status"] = "no_fills"
+                report["status"] = "no_hypothesis_fills" if target is not None else "no_fills"
+                return report
+            tags = ({cid: _order_hypothesis(db, owned[cid]) for cid in cumulative
+                     if cumulative[cid] > 0} if target is not None else {})
+            if target is not None and target not in tags.values():
+                report["status"] = "no_hypothesis_fills"
                 return report
             lots = deque()
             matched = basis = proceeds = Decimal(0)
-            for _, side, qty, price, _ in fills:
+            mixed = False
+            for cid, side, qty, price, _ in fills:
+                tag = tags.get(cid)
                 if side == "buy":
-                    lots.append((qty, price))
+                    lots.append((qty, price, tag))
                     continue
                 remaining = qty
                 while remaining:
                     if not lots:
                         report["status"] = "unmatched_sale"
                         return report
-                    lot_qty, lot_price = lots.popleft()
+                    lot_qty, lot_price, lot_tag = lots.popleft()
                     take = min(lot_qty, remaining)
-                    basis += take * lot_price
-                    matched += take
+                    if target is not None and (tag == target) != (lot_tag == target):
+                        mixed = True
+                    if target is None or tag == lot_tag == target:
+                        basis += take * lot_price
+                        matched += take
+                        proceeds += take * price
                     remaining -= take
                     if lot_qty > take:
-                        lots.appendleft((lot_qty - take, lot_price))
-                proceeds += qty * price
-            report.update(status="owned_fifo_calculated", matched_qty=str(matched),
-                          remaining_qty=str(sum((qty for qty, _ in lots), Decimal(0))),
+                        lots.appendleft((lot_qty - take, lot_price, lot_tag))
+            if mixed:
+                report["status"] = "mixed_hypothesis_inventory"
+                return report
+            remaining_lots = [(qty, price) for qty, price, tag in lots
+                              if target is None or tag == target]
+            report.update(status="hypothesis_fifo_calculated" if target is not None
+                          else "owned_fifo_calculated", matched_qty=str(matched),
+                          remaining_qty=str(sum((qty for qty, _ in remaining_lots), Decimal(0))),
                           matched_cost_basis_usd=str(basis),
-                          remaining_cost_basis_usd=str(sum((qty * price for qty, price in lots),
-                                                            Decimal(0))),
-                          gross_sale_proceeds_usd=str(proceeds),
-                          owned_fifo_gross_pnl_usd=str(proceeds - basis))
+                          remaining_cost_basis_usd=str(sum(
+                              (qty * price for qty, price in remaining_lots), Decimal(0))),
+                          gross_sale_proceeds_usd=str(proceeds))
+            report[pnl_key] = str(proceeds - basis)
             return report
     except Exception:
         raise ValueError("Paper FIFO evidence unavailable or invalid") from None
