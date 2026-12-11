@@ -17,6 +17,7 @@ from alfred.operational_status import _AGENT_STATUS, _read_operational_status, _
 from alfred.order_history import paper_order_history
 from alfred.performance import portfolio_performance
 from alfred.dashboard_analytics import allocation, equity_chart
+from alfred.dashboard_execution import execution_performance
 
 
 def _section(db, tables, table, query, keys, limit=10):
@@ -66,6 +67,7 @@ def dashboard_data(path, *, daily_limit=None, now=None, heartbeat_path=None):
             report["equity_series"] = dict(status="unavailable",items=[],truncated=False,
                                            cash_flow_adjusted=False,broker_refreshed=False)
         report["allocation"] = allocation(db, now)
+        report["execution_performance"] = execution_performance(db, tables)
         orders = dict(status="not_observed", items=[], truncated=False)
         if "paper_order_intents" in tables:
             try:
@@ -151,6 +153,11 @@ def render_dashboard(report):
     alloc = report["allocation"]
     allocation_rows = dict(alloc,items=[dict(item,weight=_percent(item["equity_ratio"]))
                                          for item in alloc["items"]])
+    execution = report["execution_performance"]
+    fifo_columns = [("symbol","Symbol"),("status","Accounting status"),("order_count","Orders"),
+                    ("fill_count","Fills"),("matched_qty","Matched quantity"),
+                    ("remaining_qty","Remaining quantity"),("remaining_cost_basis_usd","Remaining basis USD"),
+                    ("gross_pnl_usd","Gross realized P&L USD")]
     monitor, agent, budget = ops["monitoring"], ops["agent"], ops["ai_budget"]
     first, last = perf.get("first") or {}, perf.get("last") or {}
     sections = [
@@ -182,6 +189,17 @@ def render_dashboard(report):
             _table(allocation_rows,[("symbol","Symbol"),("qty","Signed quantity"),
                 ("market_value_usd","Signed market value (USD)"),("weight","Value / equity")])+
             "<p>Latest persisted paper snapshot; not atomic broker state. Gross sums absolute values; net sums signed values. Ratios require positive equity and need not sum to 100%. Totals cover the entire supported snapshot; top 20 positions by absolute value shown.</p>"),
+        ("Realized paper FIFO", _metrics([
+            ("Local coverage",execution["status"]),
+            ("Calculated symbols",execution["calculated_symbol_count"]),
+            ("Owned cohort gross P&L (USD)",execution["total_owned_fifo_gross_pnl_usd"])])+
+            _table(dict(status="ok" if execution["symbols"] else execution["status"],
+                items=execution["symbols"],truncated=execution["symbols_truncated"]),fifo_columns)+
+            "<p>Local owned fills only; assumes zero opening inventory. Not broker-verified cost basis, net profit, or complete account history. Fees excluded. Total withheld if any local symbol cohort is unresolved, invalid or omitted.</p>"),
+        ("Hypothesis attribution",_table(dict(status=execution["hypothesis_scope_status"],
+            items=execution["hypotheses"],truncated=execution["hypotheses_truncated"]),
+            [("name","Hypothesis"),("version","Version")]+fifo_columns)+
+            "<p>Prospectively tagged orders and validated replacement lineage, matched using global local FIFO. Mixed-version or untagged matches withhold affected hypothesis results. Not independent strategy validation. Counts cover the whole symbol cohort, not just tagged orders.</p>"),
         ("Estimated AI generation spending", _metrics([
             ("UTC day",budget["utc_day"]),("Evidence",budget["status"]),("Daily cap (USD)",budget["limit_usd"]),
             ("Accounted (USD)",budget["accounted_usd"]),("Remaining (USD)",budget["remaining_usd"]),
