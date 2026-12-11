@@ -323,3 +323,77 @@ class PaperFIFOTests(unittest.TestCase):
             self.assertFalse(report["strategy_validated"])
         self.broker.account.assert_not_called()
         self.broker.submit_limit_order.assert_not_called()
+
+    def test_dashboard_fifo_reports_owned_and_versioned_outcomes_without_provider_access(self):
+        from alfred.dashboard import dashboard_data, render_dashboard
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.hypotheses(store)
+            b=self.tagged_order(store,journal,"buy","buy","3","10")
+            s=self.tagged_order(store,journal,"sell","sell","2","15")
+            self.collect(store,[self.fill(b,"buy","3","10","3","0","01"),
+                                self.fill(s,"sell","2","15","2","0","02")])
+        self.broker.reset_mock()
+        report=dashboard_data(self.path)["execution_performance"]
+        self.assertEqual(report["status"],"ok")
+        self.assertEqual(report["calculated_symbol_count"],1)
+        self.assertEqual(Decimal(report["total_owned_fifo_gross_pnl_usd"]),Decimal("10"))
+        self.assertEqual(Decimal(report["symbols"][0]["remaining_cost_basis_usd"]),Decimal("10"))
+        self.assertEqual(report["hypotheses"][0]["name"],"trend")
+        self.assertEqual(report["hypotheses"][0]["version"],1)
+        self.assertEqual(Decimal(report["hypotheses"][0]["gross_pnl_usd"]),Decimal("10"))
+        self.assertFalse(report["fees_included"])
+        self.assertFalse(report["account_history_complete"])
+        self.assertFalse(report["strategy_attribution_verified"])
+        self.assertFalse(report["broker_refreshed"])
+        html=render_dashboard(dashboard_data(self.path))
+        self.assertIn("Realized paper FIFO",html)
+        self.assertIn("Hypothesis attribution",html)
+        for sensitive in (b,s,"broker-"+b,"paper-account"):
+            self.assertNotIn(sensitive,html)
+            self.assertNotIn(sensitive,str(report))
+        self.broker.account.assert_not_called()
+        self.broker.fill_activities.assert_not_called()
+
+    def test_dashboard_fifo_partial_coverage_does_not_publish_aggregate(self):
+        from alfred.dashboard import dashboard_data, render_dashboard
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.order(journal,"buy","buy","2","10")
+            self.order(journal,"sell","sell","1","15")
+            self.collect(store,[self.fill("buy","buy","2","10","2","0","01"),
+                                self.fill("sell","sell","1","15","1","0","02")])
+            journal.register("pending-xyz","XYZ","buy","1","20")
+            report=dashboard_data(self.path)["execution_performance"]
+            self.assertEqual(report["status"],"partial")
+            self.assertEqual(report["symbols"][0]["status"],"owned_fifo_calculated")
+            self.assertEqual(report["symbols"][1]["status"],"unresolved_orders")
+            self.assertIsNone(report["symbols"][1]["gross_pnl_usd"])
+            self.assertIsNone(report["total_owned_fifo_gross_pnl_usd"])
+            with store.connection:
+                store.connection.execute("UPDATE paper_execution_ledger SET evidence_sha256='secret-corrupt'")
+            report=dashboard_data(self.path)
+            self.assertEqual(report["execution_performance"]["symbols"][0]["status"],"unavailable")
+            self.assertNotIn("secret-corrupt",render_dashboard(report))
+
+    def test_dashboard_fifo_bounds_and_mixed_attribution(self):
+        from alfred.dashboard import dashboard_data
+        with Store(self.path) as store:
+            self.assertEqual(dashboard_data(self.path)["execution_performance"]["status"],"not_observed")
+            journal=self.seed(store)
+            self.hypotheses(store)
+            b=self.tagged_order(store,journal,"buy","buy","2","10",1)
+            s=self.tagged_order(store,journal,"sell","sell","1","15",2)
+            self.collect(store,[self.fill(b,"buy","2","10","2","0","01"),
+                                self.fill(s,"sell","1","15","1","0","02")])
+            report=dashboard_data(self.path)["execution_performance"]
+            self.assertEqual(Decimal(report["total_owned_fifo_gross_pnl_usd"]),Decimal("5"))
+            self.assertEqual(len(report["hypotheses"]),2)
+            self.assertTrue(all(x["status"]=="mixed_hypothesis_inventory" and x["gross_pnl_usd"] is None
+                                for x in report["hypotheses"]))
+            for i in range(21):
+                journal.register("extra-"+str(i),f"Z{i:02}","buy","1","10")
+            report=dashboard_data(self.path)["execution_performance"]
+            self.assertTrue(report["symbols_truncated"])
+            self.assertEqual(len(report["symbols"]),20)
+            self.assertIsNone(report["total_owned_fifo_gross_pnl_usd"])
