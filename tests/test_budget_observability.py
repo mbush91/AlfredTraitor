@@ -1,4 +1,7 @@
+import contextlib
+import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -9,8 +12,8 @@ from unittest.mock import patch
 
 from alfred.ai_budget import DailyBudget
 from alfred.config import Settings
-from alfred.operational_status import operational_status
-from alfred.operational_alerts import evaluate_alerts
+from alfred.operational_status import operational_status, main as status_main
+from alfred.operational_alerts import evaluate_alerts, main as alerts_main
 from alfred.store import Store
 
 
@@ -134,3 +137,26 @@ class BudgetObservabilityTests(unittest.TestCase):
         self.assertEqual(budget["status"], "observed")
         self.assertEqual(Decimal(budget["accounted_usd"]), Decimal(0))
         self.assertEqual(Decimal(budget["remaining_usd"]), self.cap)
+
+
+    def test_cli_reads_configured_cap_without_provider_calls(self):
+        self.now = datetime.now(timezone.utc)
+        with Store(self.path) as store:
+            self.ledger(store).reserve(self.cap)
+        env = {
+            "DATABASE_PATH": str(self.path), "AI_AGENT_ENABLED": "true",
+            "AI_MODEL": "example", "OPENAI_API_KEY": "private-test-key",
+            "AI_MAX_INPUT_TOKENS": "4000", "AI_MAX_OUTPUT_TOKENS": "128",
+            "AI_CYCLE_BUDGET_USD": "0.001", "AI_DAILY_BUDGET_USD": str(self.cap),
+            "AI_INPUT_USD_PER_MTOK": "0.10", "AI_OUTPUT_USD_PER_MTOK": "0.50",
+            "AI_REASONING_EFFORT": "none",
+        }
+        with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["status"]):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(status_main(), 0)
+            self.assertTrue(json.loads(output.getvalue())["ai_budget"]["cap_reached"])
+            self.assertNotIn("private-test-key", output.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(alerts_main(), 1)
+            self.assertIn("ai_daily_budget_reached", json.loads(output.getvalue())["alerts"])
+            self.assertNotIn("private-test-key", output.getvalue())
