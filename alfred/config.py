@@ -18,6 +18,7 @@ class Settings:
     risk_settings: RiskSettings = RiskSettings()
     agent_limits: AgentLimits = AgentLimits()
     adaptive_cadence: AdaptiveCadence = AdaptiveCadence()
+    monitor_interval_seconds: int | None = None
 
     @property
     def paper_execution_enabled(self):
@@ -76,5 +77,10 @@ class Settings:
         )
         if cadence.enabled and not cadence.min_interval_seconds <= interval <= cadence.max_interval_seconds:
             raise ValueError("Adaptive bounds must contain CYCLE_INTERVAL_SECONDS")
+        monitor_interval = None
+        if env.get("MONITOR_INTERVAL_SECONDS", "") != "":
+            if monitor != "true":
+                raise ValueError("MONITOR_INTERVAL_SECONDS requires ALPACA_MONITOR_ENABLED=true")
+            monitor_interval = bounded_integer("MONITOR_INTERVAL_SECONDS", 60, 86400)
         return cls(mode, interval, model, Path(path), monitor == "true", agent == "true",
-                   risk, limits, cadence)
+                   risk, limits, cadence, monitor_interval)

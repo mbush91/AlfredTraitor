@@ -36,6 +36,7 @@ def configuration_report(config):
         "configuration_valid": True,
         "mode": "test",
         "monitor_enabled": settings.monitor_enabled,
+        "monitor_interval_seconds": settings.monitor_interval_seconds,
         "agent_enabled": settings.agent_enabled,
         "agent_limits": asdict(settings.agent_limits),
         "adaptive_cadence": asdict(settings.adaptive_cadence),
