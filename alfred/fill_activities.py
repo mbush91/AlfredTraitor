@@ -1,4 +1,4 @@
-"""Read-only individual paper executions; not a complete account ledger."""
+"""Individual paper execution evidence and persistent local ledger."""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -105,6 +105,9 @@ def paper_fill_activities(store, broker, after, until, limit, now=None):
                       provider_activity_count=len(raw), unmatched_activity_count=unmatched,
                       omitted_owned_count=0, possibly_truncated=len(raw) == limit,
                       account_history_complete=False, fills=[item for _, item in matches])
+        inserted = _persist_page(db, identity, report, limit, seen, matches)
+        report["ledger_inserted_count"] = inserted
+        report["ledger_duplicate_count"] = len(matches) - inserted
         while len(json.dumps(report, ensure_ascii=True, separators=(",", ":")).encode()) > 6000:
             report["fills"].pop()
             report["omitted_owned_count"] += 1
@@ -112,3 +115,135 @@ def paper_fill_activities(store, broker, after, until, limit, now=None):
         return report
     except Exception:
         raise ValueError("Paper fill activities unavailable or invalid") from None
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=True, allow_nan=False, sort_keys=True,
+                      separators=(",", ":"))
+
+
+def _digest(value):
+    return sha256(_json(value).encode("utf-8")).hexdigest()
+
+
+def _execution_key(key):
+    stamp, remainder = key
+    return stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + str(remainder).zfill(3) + "Z"
+
+
+def _persist_page(db, identity, report, limit, seen, matches):
+    """Store all validated matches before any model-facing truncation."""
+    page = dict(after=report["after"], until=report["until"], limit=limit,
+                provider_activity_count=report["provider_activity_count"],
+                unmatched_activity_count=report["unmatched_activity_count"],
+                page_saturated=report["provider_activity_count"] == limit)
+    page_id = _digest([page, sorted(sha256(aid.encode()).hexdigest() for aid in seen),
+                       sorted(_digest(item) for _, item in matches)])
+    inserted = 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if _bound_identity(db) != identity:
+            raise ValueError("Paper account binding changed")
+        db.execute("""CREATE TABLE IF NOT EXISTS paper_execution_ledger (
+            activity_sha256 TEXT PRIMARY KEY, identity_hash TEXT NOT NULL,
+            client_order_id TEXT NOT NULL REFERENCES paper_order_intents(client_order_id),
+            symbol TEXT NOT NULL, execution_key TEXT NOT NULL,
+            evidence_json TEXT NOT NULL, evidence_sha256 TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL)""")
+        db.execute("""CREATE INDEX IF NOT EXISTS paper_execution_symbol_time
+            ON paper_execution_ledger(symbol,execution_key,activity_sha256)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS paper_execution_coverage (
+            page_sha256 TEXT PRIMARY KEY, identity_hash TEXT NOT NULL,
+            evidence_json TEXT NOT NULL, first_seen_at TEXT NOT NULL)""")
+        for key, item in matches:
+            aid = item["activity_sha256"]
+            encoded = _json(item)
+            digest = _digest(item)
+            stamp = _execution_key(key)
+            intent = db.execute("""SELECT identity_hash,symbol,side FROM paper_order_intents
+                WHERE client_order_id=?""", (item["client_order_id"],)).fetchone()
+            if intent is None or tuple(intent) != (identity, item["symbol"], item["side"]):
+                raise ValueError("Owned order binding changed")
+            existing = db.execute("""SELECT identity_hash,client_order_id,symbol,execution_key,
+                evidence_json,evidence_sha256 FROM paper_execution_ledger
+                WHERE activity_sha256=?""", (aid,)).fetchone()
+            values = (identity, item["client_order_id"], item["symbol"], stamp, encoded, digest)
+            if existing is not None:
+                if tuple(existing) != values:
+                    raise ValueError("Conflicting execution evidence")
+                continue
+            db.execute("INSERT INTO paper_execution_ledger VALUES (?,?,?,?,?,?,?,?)",
+                       (aid, *values, report["retrieved_at"]))
+            inserted += 1
+        existing_page = db.execute("""SELECT identity_hash,evidence_json
+            FROM paper_execution_coverage WHERE page_sha256=?""", (page_id,)).fetchone()
+        if existing_page is None:
+            db.execute("INSERT INTO paper_execution_coverage VALUES (?,?,?,?)",
+                       (page_id, identity, _json(page), report["retrieved_at"]))
+        elif tuple(existing_page) != (identity, _json(page)):
+            raise ValueError("Conflicting coverage evidence")
+    return inserted
+
+
+def read_fill_ledger(store, symbol, limit):
+    """Read recent stored fills and recent account-wide page observations."""
+    if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.]{0,15}", symbol)
+            or type(limit) is not int or not 1 <= limit <= 10):
+        raise ValueError("Invalid fill ledger query")
+    report = dict(source="paper_execution_ledger", mode="test", currency="USD",
+                  symbol=symbol, broker_refreshed=False, account_history_complete=False,
+                  fills=[], coverage_observations=[], truncated=False, coverage_truncated=False)
+    try:
+        db = store.connection
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                  "AND name IN ('paper_execution_ledger','paper_execution_coverage')")}
+        if not tables:
+            return report
+        if len(tables) != 2:
+            raise ValueError("Incomplete execution ledger")
+        identity = _bound_identity(db)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                      "AND name='paper_order_intents'").fetchone() is None:
+            if db.execute("SELECT 1 FROM paper_execution_ledger LIMIT 1").fetchone():
+                raise ValueError("Missing owned order journal")
+            rows = []
+        else:
+            rows = db.execute("""SELECT l.*,o.identity_hash AS owner_identity,o.symbol AS owner_symbol,
+                o.side AS owner_side FROM paper_execution_ledger l LEFT JOIN paper_order_intents o
+                ON o.client_order_id=l.client_order_id WHERE l.symbol=?
+                ORDER BY l.execution_key DESC,l.activity_sha256 DESC LIMIT ?""",
+                (symbol, limit + 1)).fetchall()
+        report["truncated"] = len(rows) > limit
+        for row in rows[:limit]:
+            item = json.loads(row["evidence_json"])
+            if (row["identity_hash"] != identity or row["owner_identity"] != identity
+                    or row["owner_symbol"] != symbol or item["symbol"] != symbol
+                    or item["side"] != row["owner_side"]
+                    or item["client_order_id"] != row["client_order_id"]
+                    or item["activity_sha256"] != row["activity_sha256"]
+                    or _digest(item) != row["evidence_sha256"]
+                    or _execution_key(_stamp_key(item["transaction_time"],
+                       _time(row["first_seen_at"]))) != row["execution_key"]):
+                raise ValueError("Invalid execution ledger evidence")
+            report["fills"].append(item)
+        pages = db.execute("""SELECT * FROM paper_execution_coverage
+            ORDER BY first_seen_at DESC,page_sha256 DESC LIMIT 6""").fetchall()
+        report["coverage_truncated"] = len(pages) > 5
+        for row in pages[:5]:
+            if row["identity_hash"] != identity:
+                raise ValueError("Invalid coverage account binding")
+            page = json.loads(row["evidence_json"])
+            report["coverage_observations"].append(dict(page, first_seen_at=row["first_seen_at"],
+                                                        page_sha256=row["page_sha256"]))
+        while len(_json(report).encode("utf-8")) > 6000:
+            if report["coverage_observations"]:
+                report["coverage_observations"].pop()
+                report["coverage_truncated"] = True
+            elif report["fills"]:
+                report["fills"].pop()
+                report["truncated"] = True
+            else:
+                raise ValueError("Ledger response exceeds budget")
+        return report
+    except Exception:
+        raise ValueError("Paper execution ledger unavailable or invalid") from None
