@@ -66,6 +66,16 @@ class HypothesisJournal:
                 UNIQUE(cycle_id,call_id),
                 FOREIGN KEY(name,version) REFERENCES strategy_hypotheses(name,version))""")
 
+    @classmethod
+    def read_only(cls, store):
+        """Attach to an existing query-only connection without schema writes."""
+        if store.connection.execute("PRAGMA query_only").fetchone()[0] != 1:
+            raise ValueError("Read-only hypothesis reader requires query_only")
+        reader = cls.__new__(cls)
+        reader.store = store
+        reader.db = store.connection
+        return reader
+
     def reserve_order_link(self, cycle_id, call_id, name, version, symbol, side, qty, limit_price):
         """Commit prospective proposal provenance before any gateway dispatch."""
         if not _name(name) or not _integer(version, 1, _MAX_VERSION):
