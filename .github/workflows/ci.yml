@@ -31,6 +31,8 @@ jobs:
           python -m alfred.backup /data/backup.db /data/recovered.db;
           DATABASE_PATH=/data/recovered.db CYCLE_INTERVAL_SECONDS=3600 python -m alfred --once;
           python -m alfred.operational_status --database /data/recovered.db;
+          python -m alfred.dashboard --database /data/recovered.db > /tmp/dashboard.html;
+          grep -q "Historical paper journal only" /tmp/dashboard.html;
           python -c "import sqlite3; a=sqlite3.connect(\"/data/alfred.db\"); b=sqlite3.connect(\"/data/recovered.db\"); original=set(a.execute(\"SELECT cycle_id FROM decisions\")); restored=set(b.execute(\"SELECT cycle_id FROM decisions\")); assert len(original)==1 and original < restored and len(restored)==2"'
       - name: Check scheduler heartbeat in restricted container
         run: |
