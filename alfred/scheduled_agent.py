@@ -17,6 +17,7 @@ from alfred.research_memory import (cycle_research_evidence, recent_replay_resul
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
 from alfred.research_backlog import ResearchBacklog
+from alfred.startup_briefing import startup_briefing
 from alfred.risk import OrderProposal, RiskSettings
 
 
@@ -306,6 +307,7 @@ class ScheduledAgent:
                 "symbol": Argument("string",16), "limit": Argument("integer")},
             hypotheses.read_conclusions))
         backlog = ResearchBacklog(store)
+        self.startup_context = lambda: startup_briefing(store, backlog, hypotheses)
         self.registry.register(ToolSpec(
             "record_research_task",
             "Record or update a persistent research task. Use a stable lowercase task_id, "
@@ -440,5 +442,5 @@ class ScheduledAgent:
             return adapter(request)
 
         runtime = AgentRuntime(self.store, self.registry, model, self.model_name,
-                               self.permissions, AgentLimits())
+                               self.permissions, AgentLimits(), startup_context=self.startup_context)
         return runtime.run(cycle_id)
