@@ -151,3 +151,80 @@ class ReplayMemoryTests(unittest.TestCase):
             self.assertFalse(report["truncated"])
             self.assertIsNone(store.connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='agent_calls'").fetchone())
+
+    def test_hypothesis_links_preserve_exact_version_and_evaluation_after_restart(self):
+        with Store(self.path) as store:
+            self.populate(store)
+            self.run_cycle(store, "hypothesis", [
+                ("record_hypothesis", dict(name="trend", expected_version=0,
+                    statement="Trend may persist", evaluation_plan="Compare holdout returns")),
+            ])
+            link = dict(name="trend", version=1, evidence_cycle_id="first",
+                        evidence_call_id="call-1")
+            model = self.run_cycle(store, "link", [
+                ("link_hypothesis_evaluation", link),
+                ("link_hypothesis_evaluation", link),
+                ("link_hypothesis_evaluation", dict(link, evidence_cycle_id="second",
+                                                    evidence_call_id="call-0")),
+                ("record_hypothesis", dict(name="trend", expected_version=1,
+                    statement="Revised trend", evaluation_plan="Test another window")),
+            ])
+            obs = model.call_args.args[0]["observations"]
+            self.assertEqual([x["status"] for x in obs], ["ok"] * 4)
+            self.assertEqual([x["result"]["status"] for x in obs[:3]],
+                             ["linked", "already_linked", "linked"])
+            expected = recent_replay_results(store, "ABC", "sma_holdout", 1)["evaluations"][0]
+        with Store(self.path) as store:
+            model = self.run_cycle(store, "read-links", [
+                ("read_hypothesis_evaluations", dict(name="trend", version=1, limit=5)),
+                ("read_hypothesis_evaluations", dict(name="trend", version=2, limit=5)),
+                ("read_hypothesis_evaluations", dict(name="trend", version=1, limit=1)),
+            ])
+            obs = model.call_args.args[0]["observations"]
+            self.assertEqual([x["status"] for x in obs], ["ok"] * 3)
+            report = obs[0]["result"]
+            self.assertEqual(obs[0]["trust"], "untrusted")
+            self.assertEqual(len(report["evaluations"]), 2)
+            holdout = next(x for x in report["evaluations"] if x["evidence"]["tool"] == "sma_holdout")
+            self.assertEqual(holdout["evidence"], expected)
+            self.assertEqual(holdout["link_cycle_id"], "link")
+            self.assertEqual(holdout["link_call_id"], "call-0")
+            self.assertEqual(len(holdout["evidence_sha256"]), 64)
+            self.assertEqual(obs[1]["result"]["evaluations"], [])
+            self.assertTrue(obs[2]["result"]["truncated"])
+            self.assertLessEqual(len(json.dumps(report, ensure_ascii=True,
+                separators=(",", ":")).encode()), 6000)
+        self.assertEqual(self.market.bars.call_count, 4)
+        self.broker.submit_limit_order.assert_not_called()
+
+    def test_hypothesis_links_reject_invalid_or_in_sample_evidence(self):
+        with Store(self.path) as store:
+            self.populate(store)
+            self.run_cycle(store, "hypothesis", [
+                ("record_hypothesis", dict(name="trend", expected_version=0,
+                    statement="Trend", evaluation_plan="Holdout")),
+            ])
+            link = dict(name="trend", version=1, evidence_cycle_id="first",
+                        evidence_call_id="call-1")
+            # In-sample replay, missing hypothesis, missing evidence and running cycle.
+            with store.connection:
+                store.connection.execute("UPDATE agent_cycles SET status='running', finished_at=NULL WHERE cycle_id='second'")
+            model = self.run_cycle(store, "invalid-links", [
+                ("link_hypothesis_evaluation", dict(link, evidence_call_id="call-0")),
+                ("link_hypothesis_evaluation", dict(link, version=2)),
+                ("link_hypothesis_evaluation", dict(link, evidence_call_id="missing")),
+                ("link_hypothesis_evaluation", dict(link, evidence_cycle_id="second",
+                                                    evidence_call_id="call-0")),
+                ("link_hypothesis_evaluation", dict(link, version=0)),
+            ])
+            self.assertEqual([x["status"] for x in model.call_args.args[0]["observations"]],
+                             ["tool_error"] * 5)
+            model = self.run_cycle(store, "no-links", [
+                ("read_hypothesis_evaluations", dict(name="trend", version=1, limit=5)),
+            ])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["evaluations"], [])
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET status='tool_error' WHERE cycle_id='first' AND call_id='call-1'")
+            model = self.run_cycle(store, "failed-link", [("link_hypothesis_evaluation", link)])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["status"], "tool_error")
+        self.broker.submit_limit_order.assert_not_called()

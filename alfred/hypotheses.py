@@ -1,6 +1,10 @@
 """Append-only, bounded research hypotheses; never execution policy."""
+import hashlib
 import json
 import re
+
+from alfred.market_tools import _symbol
+from alfred.research_memory import _replay_summary
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _MAX_VERSION = 1_000_000
@@ -30,6 +34,16 @@ class HypothesisJournal:
                 cycle_id TEXT NOT NULL, call_id TEXT NOT NULL,
                 model TEXT NOT NULL, created_at TEXT NOT NULL,
                 PRIMARY KEY(name, version), UNIQUE(cycle_id, call_id))""")
+
+            self.db.execute("""CREATE TABLE IF NOT EXISTS hypothesis_evaluations (
+                name TEXT NOT NULL, version INTEGER NOT NULL,
+                evidence_cycle_id TEXT NOT NULL, evidence_call_id TEXT NOT NULL,
+                evidence_json TEXT NOT NULL, evidence_sha256 TEXT NOT NULL,
+                link_cycle_id TEXT NOT NULL, link_call_id TEXT NOT NULL,
+                link_model TEXT NOT NULL, linked_at TEXT NOT NULL,
+                PRIMARY KEY(name, version, evidence_cycle_id, evidence_call_id),
+                UNIQUE(link_cycle_id, link_call_id),
+                FOREIGN KEY(name, version) REFERENCES strategy_hypotheses(name, version))""")
 
     def record(self, cycle_id, call_id, name, expected_version, statement, evaluation_plan):
         if (not _name(name) or not _integer(expected_version, 0, _MAX_VERSION - 1)
@@ -100,6 +114,95 @@ class HypothesisJournal:
             if _size(candidate) > _MAX_REPORT:
                 if not report["hypotheses"]:
                     raise ValueError("Hypothesis record exceeds read budget")
+                break
+            report = candidate
+        return report
+
+    def link_evaluation(self, cycle_id, call_id, name, version,
+                        evidence_cycle_id, evidence_call_id):
+        """Attach an exact prior successful held-out result, not a validation verdict."""
+        if (not _name(name) or not _integer(version, 1, _MAX_VERSION)
+                or not isinstance(evidence_cycle_id, str)
+                or not 0 < len(evidence_cycle_id) <= 256
+                or not isinstance(evidence_call_id, str)
+                or not 0 < len(evidence_call_id) <= 128):
+            raise ValueError("Invalid hypothesis evaluation reference")
+        args = dict(name=name, version=version, evidence_cycle_id=evidence_cycle_id,
+                    evidence_call_id=evidence_call_id)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            call = self.db.execute("""SELECT a.arguments_json, a.created_at, c.model
+                FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+                WHERE a.cycle_id=? AND a.call_id=? AND a.tool='link_hypothesis_evaluation'
+                    AND a.status='started' AND c.status='running'""",
+                (cycle_id, call_id)).fetchone()
+            if call is None or json.loads(call["arguments_json"]) != args:
+                raise ValueError("Evaluation link call not reserved")
+            if self.db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                               (name, version)).fetchone() is None:
+                raise ValueError("Unknown hypothesis version")
+            source = self.db.execute("""SELECT a.cycle_id, a.call_id, a.sequence, a.tool,
+                    a.arguments_json, a.result_json, c.model, c.finished_at
+                FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+                WHERE a.cycle_id=? AND a.call_id=? AND a.status='ok'
+                    AND a.tool IN ('sma_holdout','sma_walk_forward')
+                    AND c.finished_at IS NOT NULL AND c.status != 'running'""",
+                (evidence_cycle_id, evidence_call_id)).fetchone()
+            if source is None:
+                raise ValueError("No eligible held-out evaluation")
+            source_args = json.loads(source["arguments_json"])
+            if not isinstance(source_args, dict):
+                raise ValueError("Invalid evaluation arguments")
+            symbol = source_args.get("symbol")
+            _symbol(symbol)
+            summary = _replay_summary(source, symbol)
+            digest = hashlib.sha256(json.dumps(
+                [source["arguments_json"], source["result_json"]],
+                ensure_ascii=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+            record = dict(evidence=summary, evidence_sha256=digest,
+                          link_cycle_id=cycle_id, link_call_id=call_id,
+                          link_model=call["model"], linked_at=call["created_at"])
+            if _size(record) > 5000:
+                raise ValueError("Evaluation reference exceeds size limit")
+            existing = self.db.execute("""SELECT evidence_sha256, evidence_json
+                FROM hypothesis_evaluations WHERE name=? AND version=?
+                    AND evidence_cycle_id=? AND evidence_call_id=?""",
+                (name, version, evidence_cycle_id, evidence_call_id)).fetchone()
+            if existing is not None:
+                if (existing["evidence_sha256"] != digest
+                        or json.loads(existing["evidence_json"]) != summary):
+                    raise ValueError("Evaluation evidence changed after linking")
+                return {"status": "already_linked", "name": name, "version": version}
+            self.db.execute("""INSERT INTO hypothesis_evaluations
+                (name,version,evidence_cycle_id,evidence_call_id,evidence_json,evidence_sha256,
+                 link_cycle_id,link_call_id,link_model,linked_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (name, version, evidence_cycle_id, evidence_call_id,
+                 json.dumps(summary, ensure_ascii=True, allow_nan=False, separators=(",", ":")),
+                 digest, cycle_id, call_id, call["model"], call["created_at"]))
+            return {"status": "linked", "name": name, "version": version}
+
+    def read_evaluations(self, name, version, limit):
+        if not _name(name) or not _integer(version, 1, _MAX_VERSION) or not _integer(limit, 1, 5):
+            raise ValueError("Invalid hypothesis evaluation query")
+        if self.db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                           (name, version)).fetchone() is None:
+            raise ValueError("Unknown hypothesis version")
+        rows = self.db.execute("""SELECT evidence_json,evidence_sha256,link_cycle_id,
+                   link_call_id,link_model,linked_at FROM hypothesis_evaluations
+            WHERE name=? AND version=?
+            ORDER BY linked_at DESC,link_cycle_id DESC,link_call_id DESC LIMIT ?""",
+            (name, version, limit + 1)).fetchall()
+        report = dict(source="hypothesis_journal", name=name, version=version,
+                      evaluations=[], truncated=len(rows) > limit)
+        for row in rows[:limit]:
+            item = dict(row)
+            item["evidence"] = json.loads(item.pop("evidence_json"))
+            candidate = dict(report, evaluations=[*report["evaluations"], item])
+            if _size(candidate) > _MAX_REPORT:
+                if not report["evaluations"]:
+                    raise ValueError("Evaluation reference exceeds read budget")
+                report["truncated"] = True
                 break
             report = candidate
         return report

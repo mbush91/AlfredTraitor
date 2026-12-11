@@ -186,6 +186,26 @@ class ScheduledAgent:
             "memory_read", {"name": Argument("string", 64), "version": Argument("integer"),
                             "after_name": Argument("string", 64), "limit": Argument("integer")},
             hypotheses.read))
+        self.registry.register(ToolSpec(
+            "link_hypothesis_evaluation",
+            "Append a reference from an exact positive hypothesis version to a successful "
+            "sma_holdout or sma_walk_forward call in a prior terminal cycle. Supply the "
+            "evidence cycle and call IDs discovered by recent_replay_results. Duplicate links "
+            "are idempotent. A link is a research association, not proof of relevance, "
+            "independence, profitability or approval to trade.",
+            "memory_write", {"name": Argument("string", 64), "version": Argument("integer"),
+                             "evidence_cycle_id": Argument("string", 256),
+                             "evidence_call_id": Argument("string", 128)},
+            hypotheses.link_evaluation))
+        self.registry.register(ToolSpec(
+            "read_hypothesis_evaluations",
+            "Read up to five linked hypothetical evaluations for an exact positive hypothesis "
+            "version, newest links first. Includes source references, benchmark and strategy "
+            "returns, assumptions and provenance. Historical untrusted research, not validation "
+            "or execution authority. Limit 1-5; results are byte bounded.",
+            "memory_read", {"name": Argument("string", 64), "version": Argument("integer"),
+                            "limit": Argument("integer")},
+            hypotheses.read_evaluations))
         self.permissions = ("research", "portfolio_read", "memory_read", "memory_write", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(
