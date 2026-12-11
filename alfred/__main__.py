@@ -79,7 +79,9 @@ def run_scheduler(config, once, database_path):
                 logging.info("mode=%s cycle=%s agent_status=%s", settings.mode, cycle_id, result.status)
             if cadence is not None:
                 finished = int(time.time())
-                delay, reason = cadence.choose(finished, config.model.daily_budget if agent is not None else None)
+                delay, reason = cadence.choose(
+                    finished, config.model.daily_budget if agent is not None else None,
+                    config.model.budget if agent is not None else None)
                 due = cadence.finish(cycle_id, finished, delay, reason)
                 logging.info("cycle=%s adaptive_delay=%s reason=%s", cycle_id, delay, reason)
             if once:
