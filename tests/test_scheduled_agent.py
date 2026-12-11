@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from alfred.config import Settings
+from alfred.agent_runtime import AgentLimits
 from alfred.alpaca import AlpacaConfig
 from alfred.store import Store
 from alfred.scheduled_agent import ScheduledAgent
@@ -151,3 +152,50 @@ class ScheduledAgentTests(unittest.TestCase):
             self.assertTrue(result["cycles"][0]["summary_truncated"])
             self.assertLessEqual(len(result["cycles"][0]["summary"]),256)
             broker.submit_limit_order.assert_not_called()
+
+    def test_scheduled_agent_uses_operator_limits_and_resets_each_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(Path(tmp)/"db") as store:
+            broker, market = Mock(), Mock()
+            broker.config = market.config = AlpacaConfig("test","key","secret")
+            market.quote.return_value = {"data":"x"*200}
+            def choose(request):
+                return {"type":"tool","id":"quote","name":"latest_quote",
+                        "arguments":{"symbol":"ABC"}}
+            model = Mock(side_effect=choose)
+            agent=ScheduledAgent(store,broker,market,"fixture",lambda:model,
+                limits=AgentLimits(max_turns=3,max_calls=1,max_result_bytes=100,
+                                   max_context_bytes=65536))
+            for cycle in ("first","second"):
+                self.assertEqual(agent.run(cycle).status,"call_budget")
+                self.assertEqual(model.call_args.args[0]["remaining_turns"],3)
+                self.assertEqual(model.call_args.args[0]["remaining_calls"],1)
+                row=store.connection.execute("SELECT status,result_json FROM agent_calls WHERE cycle_id=?",
+                    (cycle,)).fetchone()
+                self.assertEqual(tuple(row),("result_too_large","null"))
+            self.assertEqual(model.call_count,2)
+            self.assertEqual(market.quote.call_count,2)
+            blocked=ScheduledAgent(store,broker,market,"fixture",lambda:model,
+                limits=AgentLimits(max_context_bytes=10))
+            self.assertEqual(blocked.run("blocked").status,"context_budget")
+            self.assertEqual(model.call_count,2)
+
+    def test_cli_passes_runtime_limits_to_real_scheduled_agent(self):
+        from alfred.__main__ import main
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {
+            "DATABASE_PATH":str(Path(tmp)/"db"),"AI_AGENT_ENABLED":"true",
+            "AI_MODEL":"fixture","OPENAI_API_KEY":"fake","ALPACA_PAPER_KEY":"fake",
+            "ALPACA_PAPER_SECRET":"fake","AI_MAX_INPUT_TOKENS":"1000",
+            "AI_MAX_OUTPUT_TOKENS":"64","AI_CYCLE_BUDGET_USD":"0.01",
+            "AI_INPUT_USD_PER_MTOK":"1","AI_OUTPUT_USD_PER_MTOK":"1",
+            "AI_REASONING_EFFORT":"none","AI_MAX_TURNS":"2","AI_MAX_TOOL_CALLS":"1"},
+            clear=True), patch("sys.argv",["alfred","--once"]), patch("alfred.__main__.OpenAIAgent") as adapter:
+            adapter.return_value.return_value={"type":"tool","id":"read",
+                "name":"read_research_tasks","arguments":{"status":"open","limit":1}}
+            main()
+            req=adapter.return_value.call_args.args[0]
+            self.assertEqual(req["remaining_turns"],2)
+            self.assertEqual(req["remaining_calls"],1)
+            adapter.return_value.assert_called_once()
+            with Store(Path(tmp)/"db") as store:
+                self.assertEqual(store.connection.execute("SELECT status FROM agent_cycles").fetchone()[0],
+                                 "call_budget")
