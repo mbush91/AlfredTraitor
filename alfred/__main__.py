@@ -55,12 +55,35 @@ def run_scheduler(config, once, database_path):
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
                                    model_settings.model, lambda: OpenAIAgent(model_settings, daily_budget=budget),
                                    risk_settings=settings.risk_settings, sec=sec, limits=settings.agent_limits)
+        separate_monitor = settings.monitor_interval_seconds is not None
         cadence = (AdaptiveSchedule(store, settings.adaptive_cadence, settings.interval_seconds)
-                   if settings.adaptive_cadence.enabled else None)
+                   if settings.adaptive_cadence.enabled and (not separate_monitor or agent is not None)
+                   else None)
+        next_monitor = next_agent = 0
         while not stop.is_set():
             heartbeat.mark("busy")
             now = int(time.time())
             interval = settings.interval_seconds
+            if separate_monitor:
+                monitor_interval = settings.monitor_interval_seconds
+                if now >= next_monitor:
+                    monitor_id = f"monitor:{monitor_interval}:{now // monitor_interval}"
+                    if not store.has_cycle(monitor_id):
+                        recorded = run_monitored_cycle(engine, monitor_id, monitor)
+                        logging.info("mode=%s cycle=%s recorded=%s", settings.mode, monitor_id, recorded)
+                    next_monitor = ((now // monitor_interval) + 1) * monitor_interval
+                if agent is None or stop.is_set():
+                    if once or stop.is_set():
+                        break
+                    wait_until(stop, next_monitor, heartbeat)
+                    continue
+                # Monitoring may have taken time. Re-evaluate the AI deadline.
+                now = int(time.time())
+                if cadence is None and now < next_agent:
+                    if once:
+                        break
+                    wait_until(stop, min(next_monitor, next_agent), heartbeat)
+                    continue
             if cadence is None:
                 cycle_id = f"scheduled:{interval}:{now // interval}"
                 due = ((now // interval) + 1) * interval
@@ -69,9 +92,9 @@ def run_scheduler(config, once, database_path):
                 if cycle_id is None:
                     if once:
                         break
-                    wait_until(stop, due, heartbeat)
+                    wait_until(stop, min(next_monitor, due) if separate_monitor else due, heartbeat)
                     continue
-            if agent is None or monitor is not None:
+            if not separate_monitor and (agent is None or monitor is not None):
                 recorded = run_monitored_cycle(engine, cycle_id, monitor)
                 logging.info("mode=%s cycle=%s recorded=%s", settings.mode, cycle_id, recorded)
             if agent is not None and not stop.is_set():
@@ -86,6 +109,9 @@ def run_scheduler(config, once, database_path):
                 logging.info("cycle=%s adaptive_delay=%s reason=%s", cycle_id, delay, reason)
             if once:
                 break
+            if separate_monitor:
+                next_agent = due
+                due = min(next_monitor, due)
             wait_until(stop, due, heartbeat)
     heartbeat.mark("stopped")
 
