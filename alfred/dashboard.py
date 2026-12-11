@@ -18,6 +18,7 @@ from alfred.order_history import paper_order_history
 from alfred.performance import portfolio_performance
 from alfred.dashboard_analytics import allocation, equity_chart
 from alfred.dashboard_execution import execution_performance
+from alfred.dashboard_research import research_effectiveness
 
 
 def _section(db, tables, table, query, keys, limit=10):
@@ -68,6 +69,7 @@ def dashboard_data(path, *, daily_limit=None, now=None, heartbeat_path=None):
                                            cash_flow_adjusted=False,broker_refreshed=False)
         report["allocation"] = allocation(db, now)
         report["execution_performance"] = execution_performance(db, tables)
+        report["research_effectiveness"] = research_effectiveness(db, tables)
         orders = dict(status="not_observed", items=[], truncated=False)
         if "paper_order_intents" in tables:
             try:
@@ -137,7 +139,7 @@ def _table(section, columns):
     rows = []
     for item in section["items"]:
         rows.append("<tr>"+"".join("<td>"+_display(item.get(key))+
-            (" (excerpt)" if key in {"summary","goal","progress"} and item.get("text_truncated") else "")+
+            (" (excerpt)" if key in {"summary","goal","progress","statement","evaluation_plan"} and item.get("text_truncated") else "")+
             "</td>" for key,_ in columns)+"</tr>")
     return ('<div class="scroll"><table><thead><tr>'+"".join("<th>"+escape(label)+"</th>"
         for _,label in columns)+"</tr></thead><tbody>"+"".join(rows)+"</tbody></table></div>"+
@@ -146,6 +148,50 @@ def _table(section, columns):
 
 def _percent(value):
     return None if value is None else format(Decimal(value)*100, ".2f")+"%"
+
+
+def _research_view(research):
+    def replay_row(item):
+        return dict(item, strategy_return=_percent(item.get("strategy_return_ratio")),
+                    benchmark_return=_percent(item.get("benchmark_return_ratio")))
+    replay_columns=[("tool","Method"),("symbol","Symbol"),("timeframe","Bars"),("feed","Feed"),
+                    ("start","Requested start UTC"),("end","Requested end UTC"),
+                    ("fold_count","Folds"),("cost_bps","Cost bps / side"),
+                    ("strategy_return","Simulated return"),("benchmark_return","Simulated hold return")]
+    replays=research["recent_replays"]
+    scopes=research["scopes"]
+    linked=[]
+    conclusions=[]
+    for scope in scopes["items"]:
+        identity={key:scope[key] for key in ("name","version","symbol")}
+        linked.extend(dict(replay_row(evidence),**identity) for evidence in scope["evaluations"])
+        note=scope["conclusion"]
+        if note is not None:
+            conclusions.append(dict(note,**identity))
+    linked_table=dict(status=scopes["status"],items=linked,
+        truncated=scopes["truncated"] or any(s["evaluations_truncated"] for s in scopes["items"]))
+    notes_table=dict(status=scopes["status"],items=conclusions,
+        truncated=scopes["truncated"] or any(s["conclusions_truncated"] for s in scopes["items"]))
+    identity_columns=[("name","Hypothesis"),("version","Version"),("symbol","Symbol")]
+    return ("<p>Simulated returns and local paper outcomes are separate evidence. Evaluation independence, "
+            "prespecification and strategy validity have not been verified. No ranking or promotion.</p>"
+            "<h3>Recent hypothesis versions</h3>"+
+            _table(research["hypotheses"],[("name","Hypothesis"),("version","Version"),("statement","Statement"),
+                  ("evaluation_plan","Evaluation plan"),("created_at","Created UTC"),("status","Evidence")])+
+            "<h3>Recent simulated replays</h3>"+
+            _table(dict(replays,items=[replay_row(i) for i in replays["items"]]),
+                   [("status","Evidence")]+replay_columns)+
+            "<p>In-sample, held-out and walk-forward simulations are not directly comparable across different windows and assumptions.</p>"
+            "<h3>Version-specific evidence coverage</h3>"+
+            _table(scopes,identity_columns+[("evaluation_status","Linked simulations"),("paper_status","Local FIFO status"),
+                ("paper_gross_pnl_usd","Gross paper P&L USD"),("conclusion_status","Conclusion evidence")])+
+            "<h3>Linked held-out simulations</h3>"+
+            _table(linked_table,identity_columns[:2]+replay_columns)+
+            "<h3>Recorded model conclusions</h3>"+
+            _table(notes_table,identity_columns+[("confidence","Subjective confidence"),("conclusion","Conclusion"),
+                ("weaknesses","Weaknesses"),("next_steps","Next steps"),("created_at","Recorded UTC"),
+                ("evaluation_count","Reviewed simulations"),("review_paper_status","Paper status at review")])+
+            "<p>Conclusions describe historical review evidence and may be stale. Paper FIFO is local gross accounting, not verified account profit.</p>")
 
 
 def render_dashboard(report):
@@ -209,6 +255,7 @@ def render_dashboard(report):
             ("symbol","Symbol"),("side","Side"),("qty","Quantity"),("limit_price","Limit USD"),
             ("filled_qty","Filled"),("filled_avg_price","Average fill USD"),("status","State"),
             ("cancel_attempt_status","Cancel attempt"),("updated_at","Updated UTC")])),
+        ("Strategy research effectiveness",_research_view(report["research_effectiveness"])),
         ("Prioritized open research",_table(report["research_tasks"],[
             ("task_id","Task"),("symbol","Symbol"),("revision","Revision"),("priority","Priority"),
             ("goal","Goal"),("progress","Progress"),("created_at","Updated UTC")])),
