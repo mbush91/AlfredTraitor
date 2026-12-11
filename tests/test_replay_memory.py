@@ -485,3 +485,110 @@ class ReplayMemoryTests(unittest.TestCase):
             self.assertLessEqual(len(result["matches"]),5)
             self.assertTrue(result["matches_truncated"])
             self.assertLessEqual(len(json.dumps(result,ensure_ascii=True,separators=(",",":")).encode()),6000)
+
+    def plan_args(self, **changes):
+        return dict(self.args(),plan_id="test-plan",name="trend",version=1,
+            tool="sma_holdout",training_bars=6,test_bars=0,period_a=2,period_b=3,
+            feed="iex",min_return_bps=0,min_excess_bps=0) | changes
+
+    def create_hypothesis(self,store):
+        self.run_cycle(store,"hypothesis",[
+            ("record_hypothesis",dict(name="trend",expected_version=0,
+                statement="Trend",evaluation_plan="Compare held-out returns"))])
+
+    def planned_replay(self):
+        return ("sma_holdout",dict(self.args(),training_bars=6,period_a=2,period_b=3))
+
+    def test_prespecified_plan_persists_and_assesses_exact_first_attempt(self):
+        from decimal import Decimal
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            model=self.run_cycle(store,"plan",[
+                ("record_experiment_plan",self.plan_args()),self.planned_replay()])
+            obs=model.call_args.args[0]["observations"]
+            self.assertEqual(obs[0]["result"]["status"],"recorded")
+            self.assertEqual(obs[1]["status"],"ok")
+            self.assertEqual(self.market.bars.call_count,1)
+        with Store(self.path) as store:
+            model=self.run_cycle(store,"review-plan",[
+                ("read_experiment_plan",dict(plan_id="test-plan")),
+                ("assess_experiment_plan",dict(plan_id="test-plan"))])
+            plan,assessment=[x["result"] for x in model.call_args.args[0]["observations"]]
+            self.assertEqual(plan["plan"]["name"],"trend")
+            self.assertEqual(plan["plan"]["criteria"],dict(min_return_bps=0,min_excess_bps=0))
+            self.assertEqual(assessment["status"],"assessed")
+            self.assertEqual(assessment["evidence_cycle_id"],"plan")
+            self.assertEqual(assessment["evidence_call_id"],"call-1")
+            self.assertEqual(assessment["criteria_met"],
+                Decimal(assessment["strategy_return_ratio"])>=0 and
+                Decimal(assessment["excess_return_ratio"])>=0)
+            self.assertFalse(assessment["strategy_validated"])
+            self.assertFalse(assessment["independence_verified"])
+            self.assertEqual(len(assessment["evidence_sha256"]),64)
+        self.assertEqual(self.market.bars.call_count,1)
+        self.broker.submit_limit_order.assert_not_called()
+
+    def test_plan_conflicts_prior_exact_attempt_and_failed_first_attempt(self):
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            model=self.run_cycle(store,"plan",[
+                ("record_experiment_plan",self.plan_args()),
+                ("record_experiment_plan",self.plan_args(min_return_bps=100)),
+                ("record_experiment_plan",self.plan_args(plan_id="other",period_a=3,period_b=2))])
+            obs=model.call_args.args[0]["observations"]
+            self.assertEqual(obs[0]["result"]["status"],"recorded")
+            self.assertEqual([o["result"]["status"] for o in obs[1:]],
+                ["plan_conflict","experiment_already_planned"])
+            self.run_cycle(store,"first-attempt",[self.planned_replay()])
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET status='tool_error',result_json='null' WHERE cycle_id='first-attempt'")
+            self.run_cycle(store,"second-attempt",[self.planned_replay()])
+            model=self.run_cycle(store,"assessment",[
+                ("assess_experiment_plan",dict(plan_id="test-plan")),
+                ("record_experiment_plan",self.plan_args(plan_id="later"))])
+            obs=model.call_args.args[0]["observations"]
+            self.assertEqual(obs[0]["result"]["status"],"first_attempt_unsuccessful")
+            self.assertEqual(obs[0]["result"]["evidence_cycle_id"],"first-attempt")
+            self.assertIsNone(obs[0]["result"]["criteria_met"])
+            self.assertEqual(obs[1]["result"]["status"],"experiment_already_planned")
+            model=self.run_cycle(store,"prior-test",[
+                ("sma_holdout",dict(self.args("XYZ"),training_bars=6,period_a=2,period_b=3))])
+            model=self.run_cycle(store,"retrospective",[
+                ("record_experiment_plan",self.plan_args(plan_id="retro",symbol="XYZ"))])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],
+                "prior_exact_attempt")
+
+    def test_plan_pending_and_tampered_assessment_is_not_replaced(self):
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            model=self.run_cycle(store,"plan",[
+                ("record_experiment_plan",self.plan_args()),
+                ("assess_experiment_plan",dict(plan_id="test-plan"))])
+            self.assertEqual(model.call_args.args[0]["observations"][1]["result"]["status"],"awaiting_attempt")
+            self.run_cycle(store,"first-attempt",[self.planned_replay()])
+            self.run_cycle(store,"assessment",[
+                ("assess_experiment_plan",dict(plan_id="test-plan"))])
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET result_json=result_json||' ' WHERE cycle_id='first-attempt'")
+            model=self.run_cycle(store,"tamper",[
+                ("assess_experiment_plan",dict(plan_id="test-plan"))])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"tool_error")
+
+    def test_plan_requires_memory_write_and_valid_scope_and_criteria(self):
+        from alfred.agent_runtime import AgentRuntime, AgentLimits
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            model=self.run_cycle(store,"bad",[
+                ("record_experiment_plan",self.plan_args(version=2)),
+                ("record_experiment_plan",self.plan_args(feed="invalid")),
+                ("record_experiment_plan",self.plan_args(min_return_bps=-10001)),
+                ("record_experiment_plan",self.plan_args(tool="sma_replay")),
+                ("record_experiment_plan",self.plan_args(test_bars=1))])
+            self.assertEqual([o["status"] for o in model.call_args.args[0]["observations"]],["tool_error"]*5)
+            model=Mock(side_effect=[dict(type="tool",id="write",name="record_experiment_plan",
+                arguments=self.plan_args()),dict(type="finish",summary="done")])
+            agent=ScheduledAgent(store,self.broker,self.market,"fixture",lambda:model)
+            self.assertEqual(AgentRuntime(store,agent.registry,model,"fixture",
+                ("memory_read",),AgentLimits()).run("restricted-plan").status,"completed")
+            self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"unavailable")
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM experiment_plans").fetchone()[0],0)
