@@ -44,76 +44,81 @@ def operational_status(path, *, now=None, daily_limit=None):
                                  uri=True, timeout=5)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"decisions", "portfolio_snapshots", "portfolio_accounts"} <= tables:
-            raise ValueError("Not an AlfredTraitor database")
-        result = {
-            "ai_budget": budget_status(db, observed="ai_generation_budget" in tables,
-                                       now=now, daily_limit=daily_limit),
-            "source": "local_journal",
-            "broker_refreshed": False,
-            "execution_readiness_verified": False,
-            "monitoring": {"status": "not_observed", "last_decision_at": None,
-                           "outcome_source": None, "reconciled_intents": None},
-            "agent": {"latest_status": "not_observed", "started_at": None,
-                      "finished_at": None, "unfinished_count": None},
-            "portfolio": {"last_snapshot_at": None},
-            "orders": {"outstanding": None, "unconfirmed": None,
-                       "ambiguous_cancellations": None},
-        }
-        row = db.execute("""SELECT rationale, created_at, cycle_id FROM decisions
-            WHERE cycle_id LIKE 'scheduled:%' OR cycle_id LIKE 'monitor:%'
-                OR cycle_id LIKE 'adaptive:%'
-            ORDER BY created_at DESC, cycle_id DESC LIMIT 1""").fetchone()
+        return _read_operational_status(db, now=now, daily_limit=daily_limit)
+
+
+def _read_operational_status(db, *, now, daily_limit=None):
+    """Read local diagnostics inside the caller's consistent transaction."""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"decisions", "portfolio_snapshots", "portfolio_accounts"} <= tables:
+        raise ValueError("Not an AlfredTraitor database")
+    result = {
+        "ai_budget": budget_status(db, observed="ai_generation_budget" in tables,
+                                   now=now, daily_limit=daily_limit),
+        "source": "local_journal",
+        "broker_refreshed": False,
+        "execution_readiness_verified": False,
+        "monitoring": {"status": "not_observed", "last_decision_at": None,
+                       "outcome_source": None, "reconciled_intents": None},
+        "agent": {"latest_status": "not_observed", "started_at": None,
+                  "finished_at": None, "unfinished_count": None},
+        "portfolio": {"last_snapshot_at": None},
+        "orders": {"outstanding": None, "unconfirmed": None,
+                   "ambiguous_cancellations": None},
+    }
+    row = db.execute("""SELECT rationale, created_at, cycle_id FROM decisions
+        WHERE cycle_id LIKE 'scheduled:%' OR cycle_id LIKE 'monitor:%'
+            OR cycle_id LIKE 'adaptive:%'
+        ORDER BY created_at DESC, cycle_id DESC LIMIT 1""").fetchone()
+    if row:
+        outcome = None
+        if "monitor_outcomes" in tables:
+            outcome = db.execute("SELECT outcome, reconciled_intents FROM monitor_outcomes WHERE cycle_id=?",
+                                 (row[2],)).fetchone()
+        if outcome is None:
+            result["monitoring"].update(status=_MONITOR_STATUS.get(row[0], "unknown"),
+                                        outcome_source="legacy_rationale")
+        else:
+            status, count = outcome
+            valid = status in MONITOR_OUTCOMES and (
+                (status == "reconciliation_reported_success" and type(count) is int and count >= 0)
+                or (status != "reconciliation_reported_success" and count is None))
+            result["monitoring"].update(status=status if valid else "unknown",
+                                        outcome_source="structured",
+                                        reconciled_intents=count if valid else None)
+        result["monitoring"]["last_decision_at"] = _timestamp(row[1])
+    row = db.execute("""SELECT captured_at FROM portfolio_snapshots
+        WHERE mode='test' ORDER BY captured_at DESC LIMIT 1""").fetchone()
+    if row:
+        result["portfolio"]["last_snapshot_at"] = _timestamp(row[0])
+    if "agent_cycles" in tables:
+        row = db.execute("""SELECT status, started_at, finished_at FROM agent_cycles
+            ORDER BY started_at DESC, cycle_id DESC LIMIT 1""").fetchone()
         if row:
-            outcome = None
-            if "monitor_outcomes" in tables:
-                outcome = db.execute("SELECT outcome, reconciled_intents FROM monitor_outcomes WHERE cycle_id=?",
-                                     (row[2],)).fetchone()
-            if outcome is None:
-                result["monitoring"].update(status=_MONITOR_STATUS.get(row[0], "unknown"),
-                                            outcome_source="legacy_rationale")
-            else:
-                status, count = outcome
-                valid = status in MONITOR_OUTCOMES and (
-                    (status == "reconciliation_reported_success" and type(count) is int and count >= 0)
-                    or (status != "reconciliation_reported_success" and count is None))
-                result["monitoring"].update(status=status if valid else "unknown",
-                                            outcome_source="structured",
-                                            reconciled_intents=count if valid else None)
-            result["monitoring"]["last_decision_at"] = _timestamp(row[1])
-        row = db.execute("""SELECT captured_at FROM portfolio_snapshots
-            WHERE mode='test' ORDER BY captured_at DESC LIMIT 1""").fetchone()
-        if row:
-            result["portfolio"]["last_snapshot_at"] = _timestamp(row[0])
-        if "agent_cycles" in tables:
-            row = db.execute("""SELECT status, started_at, finished_at FROM agent_cycles
-                ORDER BY started_at DESC, cycle_id DESC LIMIT 1""").fetchone()
-            if row:
-                result["agent"].update(
-                    latest_status=row[0] if row[0] in _AGENT_STATUS else "unknown",
-                    started_at=_timestamp(row[1]), finished_at=_timestamp(row[2]))
-            result["agent"]["unfinished_count"] = db.execute(
-                "SELECT COUNT(*) FROM agent_cycles WHERE finished_at IS NULL OR status='running'"
-            ).fetchone()[0]
-        terminal = tuple(sorted(_TERMINAL | {"not_submitted"}))
-        marks = ",".join("?" for _ in terminal)
-        if "paper_order_intents" in tables:
-            row = db.execute(f"""SELECT COUNT(*),
-                COUNT(CASE WHEN status='unconfirmed' THEN 1 END)
-                FROM paper_order_intents WHERE status IS NULL OR status NOT IN ({marks})""",
-                terminal).fetchone()
-            result["orders"].update(outstanding=row[0], unconfirmed=row[1])
-        if "paper_cancel_attempts" in tables:
-            if "paper_order_intents" not in tables:
-                raise ValueError("Cancellation journal without order journal")
-            result["orders"]["ambiguous_cancellations"] = db.execute(
-                f"""SELECT COUNT(*) FROM paper_cancel_attempts c
-                LEFT JOIN paper_order_intents o ON c.client_order_id=o.client_order_id
-                WHERE (c.status IS NULL OR c.status NOT IN ('acknowledged','not_attempted'))
-                  AND (o.status IS NULL OR o.status NOT IN ({marks}))""",
-                terminal).fetchone()[0]
-        return result
+            result["agent"].update(
+                latest_status=row[0] if row[0] in _AGENT_STATUS else "unknown",
+                started_at=_timestamp(row[1]), finished_at=_timestamp(row[2]))
+        result["agent"]["unfinished_count"] = db.execute(
+            "SELECT COUNT(*) FROM agent_cycles WHERE finished_at IS NULL OR status='running'"
+        ).fetchone()[0]
+    terminal = tuple(sorted(_TERMINAL | {"not_submitted"}))
+    marks = ",".join("?" for _ in terminal)
+    if "paper_order_intents" in tables:
+        row = db.execute(f"""SELECT COUNT(*),
+            COUNT(CASE WHEN status='unconfirmed' THEN 1 END)
+            FROM paper_order_intents WHERE status IS NULL OR status NOT IN ({marks})""",
+            terminal).fetchone()
+        result["orders"].update(outstanding=row[0], unconfirmed=row[1])
+    if "paper_cancel_attempts" in tables:
+        if "paper_order_intents" not in tables:
+            raise ValueError("Cancellation journal without order journal")
+        result["orders"]["ambiguous_cancellations"] = db.execute(
+            f"""SELECT COUNT(*) FROM paper_cancel_attempts c
+            LEFT JOIN paper_order_intents o ON c.client_order_id=o.client_order_id
+            WHERE (c.status IS NULL OR c.status NOT IN ('acknowledged','not_attempted'))
+              AND (o.status IS NULL OR o.status NOT IN ({marks}))""",
+            terminal).fetchone()[0]
+    return result
 
 
 def main():

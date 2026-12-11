@@ -77,3 +77,15 @@ The `sma_holdout` analysis tool also selects between two SMA periods on earlier 
 See the [backup and recovery runbook](docs/operations.md) for consistent SQLite exports and isolated recovery drills. Restoring a historical journal does not restore brokerage state; automated execution must remain disabled pending independent reconciliation.
 
 The `sma_walk_forward` analysis tool repeats chronological selection over rolling training windows, scoring 2–5 disjoint later test windows with matched transaction-cost assumptions and segmented passive benchmarks. Compounded test returns are hypothetical research, not an approved strategy.
+
+## Operator dashboard
+
+Generate a private, self-contained HTML snapshot of the local journal (no web server or external assets):
+
+```sh
+umask 077
+report_dir=$(mktemp -d "$HOME/alfred-report.XXXXXXXX")
+docker compose exec -T alfred python -m alfred.dashboard > "$report_dir/dashboard.html"
+```
+
+Open the report locally in a browser. It displays operational health, historical equity, local estimated AI spending, recent owned orders, research tasks, cycle summaries and adaptive scheduling. It does not refresh providers or authorize execution. Regenerate for updated observations. Reports contain confidential portfolio and model-authored research; never publish them or commit them. See [operations](docs/operations.md).
