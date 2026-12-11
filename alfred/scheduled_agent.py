@@ -18,6 +18,7 @@ from alfred.research_memory import (cycle_research_evidence, recent_replay_resul
 from alfred.hypotheses import HypothesisJournal
 from alfred.research_backlog import ResearchBacklog
 from alfred.experiment_planning import inspect_replay_experiment
+from alfred.experiment_journal import ExperimentJournal
 from alfred.startup_briefing import startup_briefing
 from alfred.risk import OrderProposal, RiskSettings
 
@@ -243,6 +244,7 @@ class ScheduledAgent:
                          "symbol": Argument("string", 16), "limit": Argument("integer")},
             lambda **args: hypothesis_fifo_pnl(store, **args)))
         hypotheses = HypothesisJournal(store)
+        experiments = ExperimentJournal(store, now=now)
         self.registry.register(ToolSpec(
             "record_hypothesis",
             "Append an unvalidated research hypothesis or revise it without replacing older versions. "
@@ -328,6 +330,35 @@ class ScheduledAgent:
             "memory_read", {"name": Argument("string",64), "version": Argument("integer"),
                 "symbol": Argument("string",16), "limit": Argument("integer")},
             hypotheses.read_conclusions))
+        self.registry.register(ToolSpec(
+            "record_experiment_plan",
+            "Before testing, freeze a unique lowercase plan_id, exact existing hypothesis name/version, "
+            "sma_holdout or sma_walk_forward parameters, expected feed iex/sip, and minimum strategy "
+            "return and excess return versus buy-and-hold in integer basis points. Use test_bars=0 "
+            "for holdout. Existing exact attempts, duplicate experiments and incomplete history "
+            "prevent new plans. No edits to criteria or trade authorization.",
+            "memory_write", {"plan_id": Argument("string",64), "name": Argument("string",64),
+                "version": Argument("integer"), "tool": Argument("string",64),
+                "symbol": Argument("string",16), "timeframe": Argument("string",8),
+                "start": Argument("string",40), "end": Argument("string",40),
+                "training_bars": Argument("integer"), "test_bars": Argument("integer"),
+                "period_a": Argument("integer"), "period_b": Argument("integer"),
+                "cost_bps": Argument("integer"), "feed": Argument("string",8),
+                "min_return_bps": Argument("integer"), "min_excess_bps": Argument("integer")},
+            experiments.record))
+        self.registry.register(ToolSpec(
+            "read_experiment_plan",
+            "Read a previously recorded immutable experiment plan by exact plan_id. "
+            "Historical untrusted parameters and criteria, not independent strategy validation.",
+            "memory_read", {"plan_id": Argument("string",64)}, experiments.read))
+        self.registry.register(ToolSpec(
+            "assess_experiment_plan",
+            "Assess and persist the first matching replay attempt after the plan was recorded. "
+            "The matching attempt must be in a terminal cycle; failed, invalid or wrong-feed "
+            "attempts cannot be replaced by a favorable later rerun. Compare against frozen "
+            "thresholds; an assessed pass is not proof of independence or trading approval. "
+            "No provider calls. Repeat assessment revalidates the stored evidence digest.",
+            "memory_write", {"plan_id": Argument("string",64)}, experiments.assess))
         backlog = ResearchBacklog(store)
         self.startup_context = lambda: startup_briefing(store, backlog, hypotheses)
         self.registry.register(ToolSpec(
