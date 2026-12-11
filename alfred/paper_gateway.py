@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import stat
 
-from alfred.order_journal import OrderJournal, _TERMINAL
+from alfred.order_journal import OrderJournal, _TERMINAL, replacement_client_id
 from alfred.risk import OrderProposal, RiskPolicy, RiskSettings, _number, _symbol
 from alfred.risk_context import RiskContextBuilder
 
@@ -55,10 +55,6 @@ class SubmissionResult:
     broker_status: str | None = None
 
 
-def replacement_client_id(client_order_id):
-    return "at-r-" + sha256(client_order_id.encode("ascii")).hexdigest()[:40]
-
-
 def _now():
     return datetime.now(timezone.utc)
 
@@ -96,7 +92,7 @@ class PaperGateway:
         except Exception:
             return SubmissionResult("denied", "storage_or_lock_unavailable")
 
-    def _submit_locked(self, client_order_id, proposal):
+    def _submit_locked(self, client_order_id, proposal, *, replacement_of=None):
         """Caller must hold the shared paper-write lock."""
         if not self._paper():
             return SubmissionResult("denied", "mode")
@@ -132,8 +128,9 @@ class PaperGateway:
                 return SubmissionResult("denied", decision.code)
             if not self._paper():
                 return SubmissionResult("denied", "mode")
+            lineage = {} if replacement_of is None else {"replacement_of": replacement_of}
             reserved = self.journal.register(client_order_id, proposal.symbol, proposal.side,
-                                             proposal.qty, proposal.limit_price)
+                                             proposal.qty, proposal.limit_price, **lineage)
             if not reserved:
                 return SubmissionResult("duplicate", "duplicate_intent")
 
@@ -330,7 +327,7 @@ class PaperGateway:
                 # The normal submission policy still checks all outstanding
                 # orders, funds, position limits, daily loss, quote age and halt.
                 proposal = OrderProposal(old["symbol"], old["side"], str(int(remainder)), limit_price)
-                return self._submit_locked(successor_id, proposal)
+                return self._submit_locked(successor_id, proposal, replacement_of=client_order_id)
         except WriterBusy:
             return SubmissionResult("denied", "writer_busy")
         except Exception:
