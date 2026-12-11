@@ -28,6 +28,10 @@ def _number(value, positive=True):
     return amount
 
 
+def replacement_client_id(client_order_id):
+    return "at-r-" + sha256(client_order_id.encode("ascii")).hexdigest()[:40]
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -48,6 +52,10 @@ class OrderJournal:
                 client_order_id TEXT PRIMARY KEY REFERENCES paper_order_intents(client_order_id),
                 broker_order_id TEXT NOT NULL, filled_qty TEXT NOT NULL,
                 filled_avg_price TEXT NOT NULL)""")
+
+            self.db.execute("""CREATE TABLE IF NOT EXISTS paper_replacement_lineage (
+                successor_client_order_id TEXT PRIMARY KEY REFERENCES paper_order_intents(client_order_id),
+                original_client_order_id TEXT NOT NULL UNIQUE REFERENCES paper_order_intents(client_order_id))""")
 
     def _capture_fill_price(self, row, order_id, fill, raw):
         # Called only inside the same transaction as a validated order update.
@@ -78,7 +86,7 @@ class OrderJournal:
             raise ReconciliationError("Capture a paper account snapshot first")
         return row["identity_hash"]
 
-    def register(self, client_order_id, symbol, side, qty, limit_price):
+    def register(self, client_order_id, symbol, side, qty, limit_price, *, replacement_of=None):
         """Reserve a stable ID before a future execution attempt; no broker call."""
         if (not isinstance(client_order_id, str) or
                 not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", client_order_id) or
@@ -91,7 +99,24 @@ class OrderJournal:
             identity = self._identity()
             old = self.db.execute("SELECT * FROM paper_order_intents WHERE client_order_id=?",
                                   (client_order_id,)).fetchone()
+            if replacement_of is not None:
+                if (not isinstance(replacement_of, str)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", replacement_of)
+                        or client_order_id != replacement_client_id(replacement_of)):
+                    raise ReconciliationError("Invalid replacement identity")
+                parent = self.db.execute("SELECT * FROM paper_order_intents WHERE client_order_id=?",
+                                         (replacement_of,)).fetchone()
+                if (parent is None or parent["identity_hash"] != identity
+                        or parent["status"] != "canceled" or not parent["broker_order_id"]
+                        or parent["symbol"] != symbol or parent["side"] != side
+                        or _number(parent["qty"]) - _number(parent["filled_qty"], positive=False) != quantity
+                        or quantity != quantity.to_integral_value()):
+                    raise ReconciliationError("Invalid replacement remainder")
             if old is not None:
+                lineage = self.db.execute("""SELECT original_client_order_id FROM paper_replacement_lineage
+                    WHERE successor_client_order_id=?""", (client_order_id,)).fetchone()
+                if (lineage[0] if lineage else None) != replacement_of:
+                    raise ReconciliationError("Conflicting replacement lineage")
                 if (old["identity_hash"], old["symbol"], old["side"],
                         Decimal(old["qty"]), Decimal(old["limit_price"])) != (
                         identity, symbol, side, quantity, price):
@@ -101,6 +126,9 @@ class OrderJournal:
             self.db.execute("""INSERT INTO paper_order_intents VALUES
                 (?,?,?,?,?,?,NULL,'unconfirmed','0',?,?)""",
                 (client_order_id, identity, symbol, side, qty, limit_price, now, now))
+            if replacement_of is not None:
+                self.db.execute("INSERT INTO paper_replacement_lineage VALUES (?,?)",
+                                (client_order_id, replacement_of))
             return True
 
     def history(self):
