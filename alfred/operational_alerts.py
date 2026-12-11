@@ -26,18 +26,21 @@ def evaluate_alerts(report, settings, *, alive, now):
     if alive is not True:
         alerts.append("scheduler_unhealthy")
     # A cycle may start near a boundary and take up to the health deadline.
-    freshness = settings.interval_seconds + BUSY_TIMEOUT
+    agent_interval = (settings.adaptive_cadence.max_interval_seconds
+                      if settings.adaptive_cadence.enabled else settings.interval_seconds)
+    freshness = agent_interval + BUSY_TIMEOUT
+    monitor_freshness = (settings.monitor_interval_seconds or agent_interval) + BUSY_TIMEOUT
     monitoring = report["monitoring"]
     agent = report["agent"]
     orders = report["orders"]
 
     if settings.monitor_enabled or not settings.agent_enabled:
-        if not _fresh(monitoring["last_decision_at"], now, freshness):
+        if not _fresh(monitoring["last_decision_at"], now, monitor_freshness):
             alerts.append("monitor_cycle_stale")
         if settings.monitor_enabled:
             if monitoring["status"] != "reconciliation_reported_success":
                 alerts.append("monitor_not_successful")
-            if not _fresh(report["portfolio"]["last_snapshot_at"], now, freshness):
+            if not _fresh(report["portfolio"]["last_snapshot_at"], now, monitor_freshness):
                 alerts.append("portfolio_snapshot_stale")
         elif monitoring["status"] not in ("disabled_at_last_cycle", "reconciliation_reported_success"):
             alerts.append("monitor_not_successful")
