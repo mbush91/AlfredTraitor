@@ -19,7 +19,8 @@ _MONITOR_STATUS = {
     "Portfolio snapshot captured; research and execution are not configured": "reconciliation_reported_success",
 }
 _AGENT_STATUS = frozenset({"running", "completed", "call_budget", "context_budget",
-    "model_error", "invalid_response", "duplicate_call", "execution_uncertain", "turn_budget"})
+    "model_error", "invalid_response", "duplicate_call", "execution_uncertain", "turn_budget",
+    "startup_context_error"})
 
 
 def _timestamp(value):
@@ -61,7 +62,8 @@ def operational_status(path, *, now=None, daily_limit=None):
                        "ambiguous_cancellations": None},
         }
         row = db.execute("""SELECT rationale, created_at, cycle_id FROM decisions
-            WHERE cycle_id LIKE 'scheduled:%'
+            WHERE cycle_id LIKE 'scheduled:%' OR cycle_id LIKE 'monitor:%'
+                OR cycle_id LIKE 'adaptive:%'
             ORDER BY created_at DESC, cycle_id DESC LIMIT 1""").fetchone()
         if row:
             outcome = None
