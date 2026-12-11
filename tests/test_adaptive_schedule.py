@@ -122,3 +122,11 @@ class AdaptiveScheduleTests(unittest.TestCase):
                     symbol="ABC",side="buy",type="limit",qty="1",limit_price="10",
                     status="filled",filled_qty="1"))
             self.assertEqual(self.schedule(store).choose(self.now+2),(60,"order_state_changed"))
+
+    def test_snapshot_within_current_second_is_fresh(self):
+        with Store(self.path) as store:
+            self.snapshot(store)
+            with store.connection:
+                store.connection.execute("UPDATE portfolio_snapshots SET captured_at=?",
+                    (datetime.fromtimestamp(self.now+0.5,timezone.utc).isoformat(),))
+            self.assertEqual(self.schedule(store).choose(self.now),(1800,"flat"))
