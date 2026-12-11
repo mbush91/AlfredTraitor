@@ -1,5 +1,6 @@
 """Minimal Alpaca Trading API adapter. Live mutations are deliberately disabled."""
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -144,6 +145,21 @@ class AlpacaClient:
             raise ValueError("Client order ID required")
         return self._request("GET", "/v2/orders:by_client_order_id?" +
                              urlencode({"client_order_id": client_order_id}))
+
+    def fill_activities(self, after, until, page_size):
+        """Read one bounded paper Trading API FILL activity page."""
+        if self.config.mode != "test" or type(page_size) is not int or not 1 <= page_size <= 20:
+            raise ValueError("Invalid paper fill activity request")
+        stamps = []
+        for value in (after, until):
+            if not isinstance(value, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", value):
+                raise ValueError("UTC activity interval required")
+            stamps.append(datetime.fromisoformat(value.replace("Z", "+00:00")))
+        if not timedelta(0) < stamps[1] - stamps[0] <= timedelta(days=31):
+            raise ValueError("Invalid activity interval")
+        return self._request("GET", "/v2/account/activities/FILL?" + urlencode(
+            {"after": after, "until": until, "direction": "asc", "page_size": page_size}))
 
     def cancel_order(self, order_id):
         if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", order_id):
