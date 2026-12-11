@@ -184,7 +184,8 @@ class AgentPaperTests(unittest.TestCase):
             False).run("research").status,"completed")
         invalid = Mock(side_effect=[self.tagged(version=9),self.finish()])
         self.assertEqual(self.agent(invalid).run("invalid").status,"completed")
-        self.assertEqual(invalid.call_args.args[0]["observations"][0]["status"],"tool_error")
+        self.assertEqual(invalid.call_args.args[0]["observations"][0]["result"]["code"],
+                         "hypothesis_link_rejected")
         self.broker.account.assert_not_called()
         disabled = Mock(side_effect=[self.tagged(),self.finish()])
         self.assertEqual(self.agent(disabled,False).run("disabled").status,"completed")
