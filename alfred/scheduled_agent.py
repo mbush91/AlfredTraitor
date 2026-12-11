@@ -11,6 +11,7 @@ from alfred.technical import indicators
 from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history, paper_execution_pnl
+from alfred.fill_activities import paper_fill_activities
 from alfred.research_memory import (cycle_research_evidence, recent_replay_results,
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
@@ -176,6 +177,17 @@ class ScheduledAgent:
             "realized P&L, fees or strategy attribution. Historical untrusted evidence.",
             "analysis", {"symbol": Argument("string", 16), "limit": Argument("integer")},
             lambda **args: paper_execution_pnl(store, **args)))
+        self.registry.register(ToolSpec(
+            "paper_fill_activities",
+            "Read one paper Alpaca FILL activity page for a UTC creation-time interval "
+            "after/until (RFC3339, at most 31 days, end not in future), limit 1-20. "
+            "Returns matched owned orders with individual execution prices, quantities "
+            "and original transaction timestamps. Unmatched records are counted only; "
+            "a full page or omitted records means possible truncation. Not complete "
+            "account history or verified cost basis. Narrow the interval if truncated.",
+            "portfolio_read", {"after": Argument("string", 40), "until": Argument("string", 40),
+                               "limit": Argument("integer")},
+            lambda **args: paper_fill_activities(store, broker, now=now(), **args)))
         hypotheses = HypothesisJournal(store)
         self.registry.register(ToolSpec(
             "record_hypothesis",
