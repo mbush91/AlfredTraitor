@@ -126,3 +126,27 @@ class SessionCadenceTests(unittest.TestCase):
                 (self.now+900,"market_closed"))
         self.broker.submit_limit_order.assert_not_called()
         self.broker.cancel_order.assert_not_called()
+
+    def test_open_market_preserves_budget_backoff_and_closed_market_caps_it(self):
+        from alfred.ai_budget import DailyBudget
+        with Store(self.path) as store:
+            self.snapshot(store)
+            budget=DailyBudget(store.connection,Decimal("1"),
+                now=lambda:datetime.fromtimestamp(self.now,timezone.utc))
+            budget.reserve(Decimal("0.95"))
+            schedule=self.scheduler(store)
+            self.broker.clock.return_value=self.clock(opened=True)
+            self.assertEqual(schedule.choose_with_session(self.now,self.broker,
+                Decimal("1"),Decimal("0.1")),(1800,"budget_low"))
+            self.broker.clock.return_value=self.clock(opening=120)
+            self.assertEqual(schedule.choose_with_session(self.now,self.broker,
+                Decimal("1"),Decimal("0.1")),(120,"market_closed"))
+            self.broker.clock.return_value=self.clock() | dict(
+                timestamp=self.stamp(-30),next_open=self.stamp(-1))
+            self.assertEqual(schedule.choose_with_session(self.now,self.broker),
+                             (600,"market_clock_unavailable"))
+            self.broker.clock.reset_mock()
+            self.broker.config=AlpacaConfig("live","fake","fake")
+            self.assertEqual(schedule.choose_with_session(self.now,self.broker),
+                             (600,"market_clock_unavailable"))
+            self.broker.clock.assert_not_called()
