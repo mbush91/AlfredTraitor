@@ -5,6 +5,7 @@ import os
 import re
 from alfred.risk import RiskSettings
 from alfred.agent_runtime import AgentLimits
+from alfred.adaptive_schedule import AdaptiveCadence
 
 @dataclass(frozen=True)
 class Settings:
@@ -16,6 +17,7 @@ class Settings:
     agent_enabled: bool = False
     risk_settings: RiskSettings = RiskSettings()
     agent_limits: AgentLimits = AgentLimits()
+    adaptive_cadence: AdaptiveCadence = AdaptiveCadence()
 
     @property
     def paper_execution_enabled(self):
@@ -64,4 +66,15 @@ class Settings:
             max_result_bytes=bounded_integer("AI_MAX_RESULT_BYTES", defaults.max_result_bytes, 65536),
             max_context_bytes=bounded_integer("AI_MAX_CONTEXT_BYTES", defaults.max_context_bytes, 262144),
         )
-        return cls(mode, interval, model, Path(path), monitor == "true", agent == "true", risk, limits)
+        adaptive = env.get("ADAPTIVE_CADENCE_ENABLED", "false")
+        if adaptive not in ("true", "false"):
+            raise ValueError("ADAPTIVE_CADENCE_ENABLED must be true or false")
+        cadence = AdaptiveCadence(
+            enabled=adaptive == "true",
+            min_interval_seconds=bounded_integer("ADAPTIVE_MIN_INTERVAL_SECONDS", 60, 86400),
+            max_interval_seconds=bounded_integer("ADAPTIVE_MAX_INTERVAL_SECONDS", 86400, 86400),
+        )
+        if cadence.enabled and not cadence.min_interval_seconds <= interval <= cadence.max_interval_seconds:
+            raise ValueError("Adaptive bounds must contain CYCLE_INTERVAL_SECONDS")
+        return cls(mode, interval, model, Path(path), monitor == "true", agent == "true",
+                   risk, limits, cadence)
