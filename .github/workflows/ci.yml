@@ -53,3 +53,21 @@ jobs:
           done
           docker logs "$container"
           exit 1
+      - name: Verify authenticated dashboard with read-only active WAL mount
+        run: |
+          scheduler=$(docker run -d --network none --read-only --volume /data --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m --cap-drop ALL --security-opt no-new-privileges alfredtraitor:ci)
+          dashboard=""
+          trap 'if [ -n "$dashboard" ]; then docker rm -f "$dashboard" >/dev/null; fi; docker rm -fv "$scheduler" >/dev/null' EXIT
+          for i in $(seq 1 15); do
+            if docker exec "$scheduler" python -m alfred.health; then break; fi
+            sleep 1
+          done
+          docker exec "$scheduler" python -m alfred.health
+          dashboard=$(docker run -d --network none --read-only --volumes-from "$scheduler":ro --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m --cap-drop ALL --security-opt no-new-privileges -e DASHBOARD_PASSWORD_FILE=/tmp/dashboard-password --entrypoint sh alfredtraitor:ci -ec 'umask 077; printf "%s\n" "fixture-only-password-0123456789ABC" > /tmp/dashboard-password; exec python -m alfred.dashboard_web')
+          for i in $(seq 1 15); do
+            if docker exec "$dashboard" python -c 'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8080/healthz",timeout=3).read()==b"ok\n"'; then break; fi
+            sleep 1
+          done
+          docker exec "$dashboard" python -c 'import base64,urllib.request; req=urllib.request.Request("http://127.0.0.1:8080/",headers={"Authorization":"Basic "+base64.b64encode(b"operator:fixture-only-password-0123456789ABC").decode()}); response=urllib.request.urlopen(req,timeout=5); assert response.status==200 and b"Historical paper journal only" in response.read()'
+          docker exec "$dashboard" python -c 'import os; assert os.statvfs("/data").f_flag & os.ST_RDONLY'
+          docker compose --profile dashboard config -q

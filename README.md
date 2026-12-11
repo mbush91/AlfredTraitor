@@ -89,3 +89,20 @@ docker compose exec -T alfred python -m alfred.dashboard > "$report_dir/dashboar
 ```
 
 Open the report locally in a browser. It displays operational health, historical equity, local estimated AI spending, recent owned orders, research tasks, cycle summaries and adaptive scheduling. It does not refresh providers or authorize execution. Regenerate for updated observations. Reports contain confidential portfolio and model-authored research; never publish them or commit them. See [operations](docs/operations.md).
+
+## Optional authenticated web dashboard
+
+The dashboard profile serves the historical report with automatic 30-second browser refreshes. It uses HTTP Basic authentication (username `operator`) and publishes only on host loopback port 8089. Do not expose its plaintext HTTP port to the internet or LAN.
+
+From the project directory on the Docker host, using the normal host Docker authorization:
+
+```sh
+# Create once; do not overwrite an existing password during ordinary deployment.
+(umask 077; set -C; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > .dashboard-password)
+# The non-root container needs read access to the bind-mounted secret.
+sudo chown 10001:10001 .dashboard-password
+sudo chmod 0400 .dashboard-password
+docker compose --profile dashboard up -d --build dashboard
+```
+
+Keep the scheduler running. Access from your workstation using an SSH tunnel to the Docker host (substitute your actual SSH destination): `ssh -N -L 8089:127.0.0.1:8089 user@server`, then open `http://127.0.0.1:8089/` in your local browser. Use the password in the private file (read it locally with appropriate authorization). Alternatively route a dedicated authenticated HTTPS virtual host through a trusted reverse proxy such as Traefik; see operations documentation before exposing it. No public router is provisioned. The web container does not receive trading API keys, cannot write the journal, and has no trading controls.

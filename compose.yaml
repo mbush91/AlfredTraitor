@@ -48,5 +48,32 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+  dashboard:
+    profiles: ["dashboard"]
+    build: .
+    entrypoint: ["python", "-m", "alfred.dashboard_web"]
+    restart: unless-stopped
+    environment:
+      DATABASE_PATH: /data/alfred.db
+      DASHBOARD_PASSWORD_FILE: /run/secrets/dashboard_password
+      DASHBOARD_DAILY_BUDGET_USD: ${DASHBOARD_DAILY_BUDGET_USD:-}
+    secrets:
+      - dashboard_password
+    volumes:
+      - alfred-data:/data:ro
+    ports:
+      - "127.0.0.1:8089:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read() == b'ok\\n'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+secrets:
+  dashboard_password:
+    file: ${DASHBOARD_PASSWORD_FILE:-./.dashboard-password}
 volumes:
   alfred-data:
