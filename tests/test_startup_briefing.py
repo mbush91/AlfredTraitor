@@ -19,8 +19,8 @@ class StartupBriefingTests(unittest.TestCase):
         self.broker, self.market = Mock(), Mock()
         self.broker.config = self.market.config = AlpacaConfig("test", "key", "secret")
 
-    def call(self, name, cid, **args):
-        return dict(type="tool", name=name, id=cid, arguments=args)
+    def call(self, tool, cid, **args):
+        return dict(type="tool", name=tool, id=cid, arguments=args)
 
     def task(self, task_id, priority):
         return self.call("record_research_task",task_id,task_id=task_id,
