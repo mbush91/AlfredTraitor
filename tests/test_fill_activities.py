@@ -160,7 +160,7 @@ class FillActivityTests(unittest.TestCase):
             self.broker.fill_activities.return_value = [
                 self.activity(id="new", type="fill", qty="2", price="10.5",
                               cum_qty="3", leaves_qty="0",
-                              transaction_time="2026-12-01T15:01:00Z"),
+                              transaction_time="2026-12-01T14:59:00Z"),
                 self.activity(price="9.50"),
             ]
             with self.assertRaises(ValueError):
@@ -219,3 +219,25 @@ class FillActivityTests(unittest.TestCase):
         self.broker.account.assert_not_called()
         self.broker.fill_activities.assert_not_called()
         self.broker.submit_limit_order.assert_not_called()
+
+    def test_full_page_persists_even_when_agent_report_omits_fills(self):
+        with Store(self.path) as store:
+            self.seed(store)
+            journal = OrderJournal(store)
+            rows = []
+            for i in range(20):
+                cid = "long-client-order-identifier-" + str(i).zfill(2)
+                oid = "broker-" + str(i)
+                journal.register(cid, "ABC", "buy", "1", "12")
+                journal.acknowledge(cid, dict(id=oid, client_order_id=cid,
+                    symbol="ABC", side="buy", type="limit", qty="1", limit_price="12",
+                    status="filled", filled_qty="1", filled_avg_price="10"))
+                rows.append(self.activity(id="activity-" + str(i), order_id=oid,
+                    type="fill", qty="1", price="10", cum_qty="1", leaves_qty="0"))
+            self.broker.fill_activities.return_value = rows
+            report = self.read(store)
+            self.assertEqual(report["ledger_inserted_count"], 20)
+            self.assertGreater(report["omitted_owned_count"], 0)
+            self.assertEqual(store.connection.execute(
+                "SELECT count(*) FROM paper_execution_ledger").fetchone()[0], 20)
+            self.assertTrue(report["possibly_truncated"])
