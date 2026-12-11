@@ -228,3 +228,73 @@ class ReplayMemoryTests(unittest.TestCase):
             model = self.run_cycle(store, "failed-link", [("link_hypothesis_evaluation", link)])
             self.assertEqual(model.call_args.args[0]["observations"][0]["status"], "tool_error")
         self.broker.submit_limit_order.assert_not_called()
+
+    def test_hypothesis_review_combines_exact_symbol_evidence_and_missing_paper_history(self):
+        with Store(self.path) as store:
+            self.populate(store)
+            self.run_cycle(store,"other-symbol",[
+                ("sma_holdout",dict(self.args("XYZ"),training_bars=6,period_a=2,period_b=3))])
+            self.run_cycle(store,"hypothesis",[
+                ("record_hypothesis",dict(name="trend",expected_version=0,
+                    statement="Trend",evaluation_plan="Holdout and paper outcomes"))])
+            link=dict(name="trend",version=1,evidence_cycle_id="first",evidence_call_id="call-1")
+            self.run_cycle(store,"links",[
+                ("link_hypothesis_evaluation",link),
+                ("link_hypothesis_evaluation",dict(link,evidence_cycle_id="second",evidence_call_id="call-0")),
+                ("link_hypothesis_evaluation",dict(link,evidence_cycle_id="other-symbol",evidence_call_id="call-0")),
+                ("record_hypothesis",dict(name="trend",expected_version=1,
+                    statement="Revision",evaluation_plan="New window"))])
+        self.market.reset_mock()
+        self.broker.reset_mock()
+        with Store(self.path) as store:
+            args=dict(name="trend",version=1,symbol="ABC",evaluation_limit=2,history_limit=100)
+            model=self.run_cycle(store,"review",[
+                ("review_hypothesis",args),
+                ("review_hypothesis",dict(args,evaluation_limit=1)),
+                ("review_hypothesis",dict(args,version=2)),
+                ("review_hypothesis",dict(args,symbol="XYZ"))])
+            obs=model.call_args.args[0]["observations"]
+            self.assertEqual([x["status"] for x in obs],["ok"]*4)
+            report=obs[0]["result"]
+            self.assertEqual(obs[0]["trust"],"untrusted")
+            self.assertEqual(report["version"],1)
+            self.assertEqual(report["paper"]["status"],"no_hypothesis_fills")
+            self.assertIsNone(report["paper"]["hypothesis_fifo_gross_pnl_usd"])
+            self.assertEqual(len(report["evaluations"]),2)
+            self.assertEqual({x["evidence"]["tool"] for x in report["evaluations"]},
+                             {"sma_holdout","sma_walk_forward"})
+            self.assertTrue(all(x["evidence"]["symbol"]=="ABC" for x in report["evaluations"]))
+            self.assertFalse(report["evaluations_truncated"])
+            self.assertFalse(report["strategy_validated"])
+            self.assertFalse(report["evidence_independence_verified"])
+            self.assertTrue(obs[1]["result"]["evaluations_truncated"])
+            self.assertEqual(obs[2]["result"]["evaluations"],[])
+            self.assertEqual(len(obs[3]["result"]["evaluations"]),1)
+            self.assertLessEqual(len(json.dumps(report,ensure_ascii=True,
+                separators=(",",":")).encode()),6000)
+        self.market.bars.assert_not_called()
+        self.broker.account.assert_not_called()
+        self.broker.submit_limit_order.assert_not_called()
+
+    def test_hypothesis_review_rejects_changed_linked_evidence_and_invalid_bounds(self):
+        with Store(self.path) as store:
+            self.populate(store)
+            self.run_cycle(store,"hypothesis",[
+                ("record_hypothesis",dict(name="trend",expected_version=0,
+                    statement="Trend",evaluation_plan="Holdout"))])
+            self.run_cycle(store,"link",[
+                ("link_hypothesis_evaluation",dict(name="trend",version=1,
+                    evidence_cycle_id="first",evidence_call_id="call-1"))])
+            args=dict(name="trend",version=1,symbol="ABC",evaluation_limit=5,history_limit=100)
+            model=self.run_cycle(store,"invalid",[
+                ("review_hypothesis",dict(args,version=0)),
+                ("review_hypothesis",dict(args,evaluation_limit=6)),
+                ("review_hypothesis",dict(args,history_limit=101)),
+                ("review_hypothesis",dict(args,symbol="abc"))])
+            self.assertEqual([x["status"] for x in model.call_args.args[0]["observations"]],
+                             ["tool_error"]*4)
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET result_json=result_json||' ' "
+                    "WHERE cycle_id='first' AND call_id='call-1'")
+            model=self.run_cycle(store,"tampered",[("review_hypothesis",args)])
+            self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"tool_error")

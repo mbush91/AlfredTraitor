@@ -268,6 +268,18 @@ class ScheduledAgent:
             "memory_read", {"name": Argument("string", 64), "version": Argument("integer"),
                             "limit": Argument("integer")},
             hypotheses.read_orders))
+        self.registry.register(ToolSpec(
+            "review_hypothesis",
+            "Review exact hypothesis version and uppercase equity symbol with up to five "
+            "linked held-out evaluations (evaluation_limit 1-5) and local FIFO paper evidence "
+            "(history_limit 1-100 orders and fills each). Historical hypothetical return ratios "
+            "and observed gross USD are separate. Revalidates source evidence, retains missing "
+            "and ambiguous accounting statuses, and explicitly reports truncation. No strategy "
+            "validation, independent evidence guarantee, promotion or broker refresh.",
+            "analysis", {"name": Argument("string", 64), "version": Argument("integer"),
+                         "symbol": Argument("string", 16), "evaluation_limit": Argument("integer"),
+                         "history_limit": Argument("integer")},
+            hypotheses.review))
         self.permissions = ("research", "portfolio_read", "memory_read", "memory_write", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(

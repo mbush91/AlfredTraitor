@@ -7,6 +7,7 @@ from alfred.market_tools import _symbol
 from alfred.research_memory import _replay_summary
 from alfred.order_history import _read_orders
 from alfred.order_journal import _number
+from alfred.fill_activities import hypothesis_fifo_pnl
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _MAX_VERSION = 1_000_000
@@ -299,3 +300,63 @@ class HypothesisJournal:
                 break
             report = candidate
         return report
+
+    def review(self, name, version, symbol, evaluation_limit, history_limit):
+        """Review linked held-out evidence and observed local FIFO separately."""
+        if (not _name(name) or not _integer(version, 1, _MAX_VERSION)
+                or not _integer(evaluation_limit, 1, 5)
+                or not _integer(history_limit, 1, 100)):
+            raise ValueError("Invalid hypothesis review query")
+        _symbol(symbol)
+        self.db.execute("SAVEPOINT hypothesis_review")
+        try:
+            hypothesis = self.db.execute("""SELECT created_at FROM strategy_hypotheses
+                WHERE name=? AND version=?""", (name, version)).fetchone()
+            if hypothesis is None:
+                raise ValueError("Unknown hypothesis version")
+            paper = hypothesis_fifo_pnl(self.store, name, version, symbol, history_limit)
+            report = dict(source="hypothesis_review", name=name, version=version,
+                          symbol=symbol, hypothesis_created_at=hypothesis["created_at"],
+                          strategy_validated=False, evidence_independence_verified=False,
+                          evaluation_prespecification_verified=False, broker_refreshed=False,
+                          paper=paper, evaluations=[], evaluations_truncated=False)
+            rows = self.db.execute("""SELECT e.*, a.cycle_id, a.call_id, a.sequence, a.tool,
+                    a.arguments_json, a.result_json, c.model, c.finished_at,
+                    a.status AS evidence_status, c.status AS cycle_status
+                FROM hypothesis_evaluations e
+                LEFT JOIN agent_calls a ON a.cycle_id=e.evidence_cycle_id
+                    AND a.call_id=e.evidence_call_id
+                LEFT JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+                WHERE e.name=? AND e.version=?
+                    AND (json_extract(e.evidence_json,'$.symbol')=?
+                         OR json_extract(a.arguments_json,'$.symbol')=?)
+                ORDER BY e.linked_at DESC,e.link_cycle_id DESC,e.link_call_id DESC
+                LIMIT ?""", (name, version, symbol, symbol, evaluation_limit+1)).fetchall()
+            report["evaluations_truncated"] = len(rows) > evaluation_limit
+            for row in rows[:evaluation_limit]:
+                if (row["evidence_status"] != "ok" or row["finished_at"] is None
+                        or row["cycle_status"] == "running"
+                        or row["tool"] not in ("sma_holdout", "sma_walk_forward")):
+                    raise ValueError("Linked evaluation no longer eligible")
+                evidence = _replay_summary(row, symbol)
+                digest = hashlib.sha256(json.dumps(
+                    [row["arguments_json"], row["result_json"]], ensure_ascii=True,
+                    separators=(",", ":")).encode("utf-8")).hexdigest()
+                if (digest != row["evidence_sha256"]
+                        or evidence != json.loads(row["evidence_json"])):
+                    raise ValueError("Linked evaluation evidence changed")
+                item = dict(evidence=evidence, evidence_sha256=digest,
+                            link_cycle_id=row["link_cycle_id"], link_call_id=row["link_call_id"],
+                            link_model=row["link_model"], linked_at=row["linked_at"])
+                candidate = dict(report, evaluations=[*report["evaluations"], item])
+                if _size(candidate) > _MAX_REPORT:
+                    report["evaluations_truncated"] = True
+                    break
+                report = candidate
+            if _size(report) > _MAX_REPORT:
+                raise ValueError("Review exceeds response budget")
+            return report
+        except Exception:
+            raise ValueError("Hypothesis review unavailable or invalid") from None
+        finally:
+            self.db.execute("RELEASE hypothesis_review")
