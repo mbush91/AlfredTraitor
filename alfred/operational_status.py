@@ -7,6 +7,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from alfred.ai_budget import budget_status
+from alfred.openai_agent import OpenAISettings
 from alfred.order_journal import _TERMINAL
 from alfred.store import MONITOR_OUTCOMES
 
@@ -32,7 +34,8 @@ def _timestamp(value):
     return None
 
 
-def operational_status(path):
+def operational_status(path, *, now=None, daily_limit=None):
+    now = datetime.now(timezone.utc) if now is None else now
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -44,6 +47,8 @@ def operational_status(path):
         if not {"decisions", "portfolio_snapshots", "portfolio_accounts"} <= tables:
             raise ValueError("Not an AlfredTraitor database")
         result = {
+            "ai_budget": budget_status(db, observed="ai_generation_budget" in tables,
+                                       now=now, daily_limit=daily_limit),
             "source": "local_journal",
             "broker_refreshed": False,
             "execution_readiness_verified": False,
@@ -115,7 +120,9 @@ def main():
                         default=Path(os.environ.get("DATABASE_PATH", "data/alfred.db")))
     args = parser.parse_args()
     try:
-        report = operational_status(args.database)
+        daily_limit = (OpenAISettings.from_env().daily_budget
+                       if os.environ.get("AI_AGENT_ENABLED") == "true" else None)
+        report = operational_status(args.database, daily_limit=daily_limit)
     except (OSError, ValueError, sqlite3.Error):
         print(json.dumps({"source": "local_journal", "error": "status_unavailable",
                           "broker_refreshed": False, "execution_readiness_verified": False}))
