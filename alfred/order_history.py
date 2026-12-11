@@ -1,5 +1,6 @@
 """Bounded, read-only view of previously persisted paper order observations."""
 from datetime import datetime
+from decimal import localcontext
 import json
 import re
 
@@ -27,9 +28,9 @@ def paper_order_history(store, limit):
         db = store.connection
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "('paper_order_intents','paper_cancel_attempts')")}
+            "('paper_order_intents','paper_cancel_attempts','paper_fill_prices')")}
         if "paper_order_intents" not in tables:
-            if "paper_cancel_attempts" in tables:
+            if tables:
                 raise OrderHistoryError("Missing owned-order journal")
             return result
         if "paper_cancel_attempts" in tables:
@@ -39,6 +40,12 @@ def paper_order_history(store, limit):
         else:
             extra = ", NULL AS cancel_status, NULL AS cancel_broker_id, NULL AS cancel_updated_at"
             join = ""
+        if "paper_fill_prices" in tables:
+            extra += (", p.broker_order_id AS price_broker_id, p.filled_qty AS price_qty, "
+                      "p.filled_avg_price AS fill_price")
+            join += " LEFT JOIN paper_fill_prices p ON p.client_order_id=o.client_order_id "
+        else:
+            extra += ", NULL AS price_broker_id, NULL AS price_qty, NULL AS fill_price"
         rows = db.execute(
             """SELECT o.client_order_id, o.identity_hash, o.symbol, o.side, o.qty,
                       o.limit_price, o.broker_order_id, o.status, o.filled_qty,
@@ -77,9 +84,23 @@ def paper_order_history(store, limit):
                         or row["cancel_broker_id"] != broker_id or broker_id is None):
                     raise OrderHistoryError("Invalid cancellation observation")
                 _timestamp(row["cancel_updated_at"])
+            fill_price = row["fill_price"]
+            notional = None
+            if any(row[key] is not None for key in ("fill_price", "price_broker_id", "price_qty")):
+                avg = _number(fill_price)
+                limit_price = _number(row["limit_price"])
+                if (broker_id is None or row["price_broker_id"] != broker_id
+                        or filled <= 0 or _number(row["price_qty"]) != filled
+                        or (row["side"] == "buy" and avg > limit_price)
+                        or (row["side"] == "sell" and avg < limit_price)):
+                    raise OrderHistoryError("Invalid cumulative fill price evidence")
+                with localcontext() as ctx:
+                    ctx.prec = 48
+                    notional = str(filled * avg)
             item = {"client_order_id": row["client_order_id"], "symbol": row["symbol"],
                     "side": row["side"], "qty": row["qty"], "limit_price": row["limit_price"],
                     "filled_qty": row["filled_qty"], "status": status,
+                    "filled_avg_price": fill_price, "filled_notional_usd": notional,
                     "updated_at": _timestamp(row["updated_at"]),
                     "cancel_attempt_status": cancel, "cancel_updated_at": row["cancel_updated_at"]}
             result["orders"].append(item)

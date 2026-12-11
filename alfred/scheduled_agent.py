@@ -160,7 +160,9 @@ class ScheduledAgent:
         self.registry.register(ToolSpec(
             "paper_order_history",
             "Read up to ten most recently observed owned paper orders, including client IDs, "
-            "last recorded status, filled quantity and cancellation attempt status. "
+            "last recorded status, filled quantity, optional average fill price and gross notional, "
+            "and cancellation attempt status. Missing prices/notional are unknown, not zero. "
+            "Notional excludes fees and is not profit. "
             "Historical local evidence only; broker not refreshed. Never infer current order "
             "state or retry uncertain writes from this report.",
             "portfolio_read", {"limit": Argument("integer")},

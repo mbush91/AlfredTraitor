@@ -44,6 +44,33 @@ class OrderJournal:
                 filled_qty TEXT NOT NULL, created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL)""")
 
+            self.db.execute("""CREATE TABLE IF NOT EXISTS paper_fill_prices (
+                client_order_id TEXT PRIMARY KEY REFERENCES paper_order_intents(client_order_id),
+                broker_order_id TEXT NOT NULL, filled_qty TEXT NOT NULL,
+                filled_avg_price TEXT NOT NULL)""")
+
+    def _capture_fill_price(self, row, order_id, fill, raw):
+        # Called only inside the same transaction as a validated order update.
+        # Optional accounting evidence must not prevent quantity reconciliation.
+        # Never carry forward a price from an earlier cumulative observation.
+        price = raw.get("filled_avg_price")
+        try:
+            avg = _number(price)
+            limit = _number(row["limit_price"])
+            valid = (_number(fill, positive=False) > 0 and
+                     ((row["side"] == "buy" and avg <= limit) or
+                      (row["side"] == "sell" and avg >= limit)))
+        except ReconciliationError:
+            valid = False
+        if not valid:
+            self.db.execute("DELETE FROM paper_fill_prices WHERE client_order_id=?",
+                            (row["client_order_id"],))
+            return
+        self.db.execute("""INSERT INTO paper_fill_prices VALUES (?,?,?,?)
+            ON CONFLICT(client_order_id) DO UPDATE SET broker_order_id=excluded.broker_order_id,
+                filled_qty=excluded.filled_qty, filled_avg_price=excluded.filled_avg_price""",
+            (row["client_order_id"], order_id, fill, price))
+
     def _identity(self):
         row = self.db.execute(
             "SELECT identity_hash FROM portfolio_accounts WHERE mode='test'").fetchone()
@@ -137,6 +164,7 @@ class OrderJournal:
                     SET broker_order_id=?, status=?, filled_qty=?, updated_at=?
                     WHERE client_order_id=?""",
                     (order_id,status,fill,_now(),client_order_id))
+                self._capture_fill_price(row, order_id, fill, raw)
                 return status
         except sqlite3.IntegrityError:
             raise ReconciliationError("Duplicate broker order ID") from None
@@ -158,8 +186,10 @@ class OrderJournal:
                 raise ReconciliationError("Paper account identity mismatch")
             # Read all outstanding IDs before committing any updates. A missing
             # order is ambiguous (including HTTP 404); never retry submission.
-            updates = [(row, self._validate(row, broker.order_by_client_id(row["client_order_id"])))
-                       for row in pending]
+            updates = []
+            for row in pending:
+                raw = broker.order_by_client_id(row["client_order_id"])
+                updates.append((row, self._validate(row, raw), raw))
         except BrokerError:
             raise ReconciliationError("Broker order lookup unavailable; intent remains unresolved") from None
         try:
@@ -167,11 +197,12 @@ class OrderJournal:
                 self.db.execute("BEGIN IMMEDIATE")
                 if self._identity() != identity or self.pending() != pending:
                     raise ReconciliationError("Order journal changed during reconciliation")
-                for row, (order_id, status, fill) in updates:
+                for row, (order_id, status, fill), raw in updates:
                     self.db.execute("""UPDATE paper_order_intents
                         SET broker_order_id=?, status=?, filled_qty=?, updated_at=?
                         WHERE client_order_id=?""",
                         (order_id, status, fill, _now(), row["client_order_id"]))
+                    self._capture_fill_price(row, order_id, fill, raw)
         except sqlite3.IntegrityError:
             raise ReconciliationError("Duplicate broker order ID") from None
         return len(updates)
