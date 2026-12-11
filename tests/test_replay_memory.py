@@ -386,3 +386,102 @@ class ReplayMemoryTests(unittest.TestCase):
             report=dashboard_data(self.path)["research_effectiveness"]["hypotheses"]
             self.assertEqual(len(report["items"]),10)
             self.assertTrue(report["truncated"])
+
+    def test_experiment_inspection_reuses_history_and_flags_overlapping_windows(self):
+        from alfred.experiment_planning import inspect_replay_experiment
+        with Store(self.path) as store:
+            self.populate(store)
+            self.market.reset_mock()
+            self.broker.reset_mock()
+            args=dict(self.args(),tool="sma_holdout",period=0,training_bars=6,
+                      test_bars=0,period_a=3,period_b=2)
+            result=inspect_replay_experiment(store,**args,now=self.market.now.return_value)
+            self.assertEqual(result["status"],"exact_success_observed")
+            self.assertEqual(result["exact_success_count"],1)
+            self.assertEqual(result["overlap_count"],3)
+            self.assertFalse(result["independence_verified"])
+            self.assertFalse(result["broker_refreshed"])
+            self.assertFalse(result["scan_truncated"])
+            self.assertEqual(result["matches"][0]["relation"],"exact")
+            self.assertEqual(result["matches"][0]["cycle_id"],"first")
+            self.assertIn("strategy_return_ratio",result["matches"][0])
+            # Equivalent UTC offsets are the same request, even if the text differs.
+            equivalent=dict(args,start="2026-12-01T09:30:00-05:00",end="2026-12-01T09:42:00-05:00")
+            self.assertEqual(inspect_replay_experiment(store,**equivalent,
+                now=self.market.now.return_value)["exact_success_count"],1)
+            # Different bar timeframe on the same interval is still overlap.
+            other=dict(args,timeframe="5Min")
+            result=inspect_replay_experiment(store,**other,now=self.market.now.return_value)
+            self.assertEqual(result["status"],"overlap_observed")
+            self.assertEqual(result["overlap_count"],3)
+            # Touching requested boundaries do not overlap.
+            new=dict(args,start=(self.start-timedelta(minutes=12)).isoformat(),
+                     end=self.start.isoformat())
+            result=inspect_replay_experiment(store,**new,now=self.market.now.return_value)
+            self.assertEqual(result["status"],"no_overlap_observed")
+            self.assertFalse(result["independence_verified"])
+            self.market.bars.assert_not_called()
+            self.broker.account.assert_not_called()
+
+    def test_experiment_inspection_reports_failed_and_invalid_evidence(self):
+        from alfred.experiment_planning import inspect_replay_experiment
+        with Store(self.path) as store:
+            self.populate(store)
+            args=dict(self.args(),tool="sma_replay",period=2,training_bars=0,
+                      test_bars=0,period_a=0,period_b=0)
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET status='tool_error' WHERE cycle_id='first' AND call_id='call-0'")
+            result=inspect_replay_experiment(store,**args,now=self.market.now.return_value)
+            self.assertEqual(result["status"],"exact_attempt_observed")
+            self.assertEqual(result["exact_attempt_count"],1)
+            self.assertEqual(result["exact_success_count"],0)
+            self.assertEqual(result["matches"][0]["evidence_status"],"not_successful")
+            self.assertNotIn("strategy_return_ratio",result["matches"][0])
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET status='ok',result_json='private-bad' WHERE cycle_id='first' AND call_id='call-0'")
+            result=inspect_replay_experiment(store,**args,now=self.market.now.return_value)
+            self.assertEqual(result["status"],"exact_attempt_observed")
+            self.assertEqual(result["matches"][0]["evidence_status"],"unavailable")
+            self.assertNotIn("private-bad",str(result))
+
+    def test_experiment_inspection_is_model_selected_and_counts_current_cycle(self):
+        with Store(self.path) as store:
+            args=dict(self.args(),period=2)
+            check=dict(args,tool="sma_replay",training_bars=0,test_bars=0,period_a=0,period_b=0)
+            model=self.run_cycle(store,"plan",[
+                ("sma_replay",args),("inspect_replay_experiment",check)])
+            obs=model.call_args.args[0]["observations"]
+            self.assertEqual(obs[1]["status"],"ok")
+            self.assertEqual(obs[1]["trust"],"untrusted")
+            report=obs[1]["result"]
+            self.assertEqual(report["status"],"exact_attempt_observed")
+            self.assertEqual(report["matches"][0]["evidence_status"],"cycle_unfinished")
+            self.assertEqual(self.market.bars.call_count,1)
+            self.broker.submit_limit_order.assert_not_called()
+
+    def test_experiment_inspection_validates_inputs_and_marks_scan_limit(self):
+        from alfred.experiment_planning import inspect_replay_experiment
+        with Store(self.path) as store:
+            args=dict(self.args(),tool="sma_replay",period=2,training_bars=0,
+                      test_bars=0,period_a=0,period_b=0)
+            result=inspect_replay_experiment(store,**args,now=self.market.now.return_value)
+            self.assertEqual(result["status"],"no_overlap_observed")
+            self.assertFalse(result["independence_verified"])
+            for bad in (dict(tool="submit_paper_limit_order"),dict(period=True),
+                        dict(period_a=2),dict(end="2027-01-01T00:00:00Z"),
+                        dict(start="2026-12-01T14:30:00.000000001Z")):
+                with self.subTest(bad=bad),self.assertRaises(ValueError):
+                    inspect_replay_experiment(store,**(args|bad),now=self.market.now.return_value)
+            self.populate(store)
+            with store.connection:
+                row=store.connection.execute("SELECT arguments_json,result_json FROM agent_calls WHERE cycle_id='first' AND sequence=0").fetchone()
+                for n in range(105):
+                    store.connection.execute("INSERT INTO agent_calls VALUES (?,?,?,?,?,?,?,?)",
+                        ("first","repeat-"+str(n),n+10,"sma_replay","ok",row[0],row[1],
+                         "2026-12-01T15:00:00+00:00"))
+            result=inspect_replay_experiment(store,**args,now=self.market.now.return_value)
+            self.assertTrue(result["scan_truncated"])
+            self.assertEqual(result["scanned_count"],100)
+            self.assertLessEqual(len(result["matches"]),5)
+            self.assertTrue(result["matches_truncated"])
+            self.assertLessEqual(len(json.dumps(result,ensure_ascii=True,separators=(",",":")).encode()),6000)
