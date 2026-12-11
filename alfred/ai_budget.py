@@ -78,3 +78,59 @@ class DailyBudget:
                 (amount, reservation_id, amount))
             if cursor.rowcount != 1:
                 raise ValueError("Invalid or already settled reservation")
+
+
+def budget_status(db, *, observed, now, daily_limit=None):
+    """Read aggregates in the caller's consistent read-only transaction."""
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        raise ValueError("Budget clock must be timezone aware")
+    day = now.astimezone(timezone.utc).date().isoformat()
+    limit = None if daily_limit is None else _units(daily_limit, ROUND_FLOOR)
+    if limit is not None and limit < 1:
+        raise ValueError("Daily budget too small")
+
+    def usd(units):
+        # Exact decimal strings, including fractional cents; no JSON floats.
+        return None if units is None else format(Decimal(units).scaleb(-9), ".9f")
+
+    report = {
+        "status": "not_observed", "utc_day": day, "limit_usd": usd(limit),
+        "settled_usd": None, "unsettled_usd": None, "accounted_usd": None,
+        "remaining_usd": None, "cap_reached": None,
+        "unsettled_today": None, "unsettled_prior_days": None,
+        "clock_rollback_detected": None, "provider_billing_verified": False,
+    }
+    if not observed:
+        return report
+
+    # Fail closed on malformed evidence instead of silently excluding rows.
+    if db.execute("""SELECT 1 FROM ai_generation_budget
+        WHERE typeof(utc_day) != 'text'
+           OR strftime('%Y-%m-%d',utc_day,'+0 days') IS NOT utc_day
+           OR typeof(amount_nusd) != 'integer' OR amount_nusd < 0
+           OR amount_nusd > 10000000000000000
+           OR typeof(settled) != 'integer' OR settled NOT IN (0,1)
+           OR (settled=0 AND amount_nusd=0)
+        LIMIT 1""").fetchone() is not None:
+        raise ValueError("Invalid budget evidence")
+
+    settled, unsettled, count = db.execute("""SELECT
+        COALESCE(SUM(CASE WHEN settled=1 THEN amount_nusd ELSE 0 END),0),
+        COALESCE(SUM(CASE WHEN settled=0 THEN amount_nusd ELSE 0 END),0),
+        COUNT(CASE WHEN settled=0 THEN 1 END)
+        FROM ai_generation_budget WHERE utc_day=?""", (day,)).fetchone()
+    prior = db.execute("""SELECT COUNT(*) FROM ai_generation_budget
+        WHERE utc_day<? AND settled=0""", (day,)).fetchone()[0]
+    future = db.execute("""SELECT 1 FROM ai_generation_budget
+        WHERE utc_day>? LIMIT 1""", (day,)).fetchone() is not None
+    total = settled + unsettled
+    comparable = limit is not None and not future
+    report.update(
+        status="observed", settled_usd=usd(settled), unsettled_usd=usd(unsettled),
+        accounted_usd=usd(total),
+        remaining_usd=usd(max(0, limit-total)) if comparable else None,
+        cap_reached=total >= limit if comparable else None,
+        unsettled_today=count, unsettled_prior_days=prior,
+        clock_rollback_detected=future,
+    )
+    return report
