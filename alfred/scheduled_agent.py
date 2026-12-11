@@ -11,7 +11,7 @@ from alfred.technical import indicators
 from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
 from alfred.order_history import paper_order_history, paper_execution_pnl
-from alfred.fill_activities import paper_fill_activities
+from alfred.fill_activities import paper_fill_activities, read_fill_ledger
 from alfred.research_memory import (cycle_research_evidence, recent_replay_results,
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
@@ -183,11 +183,20 @@ class ScheduledAgent:
             "after/until (RFC3339, at most 31 days, end not in future), limit 1-20. "
             "Returns matched owned orders with individual execution prices, quantities "
             "and original transaction timestamps. Unmatched records are counted only; "
-            "a full page or omitted records means possible truncation. Not complete "
+            "validated owned fills are persisted locally before report truncation. A full page "
+            "or omitted records means possible truncation. Not complete "
             "account history or verified cost basis. Narrow the interval if truncated.",
             "portfolio_read", {"after": Argument("string", 40), "until": Argument("string", 40),
                                "limit": Argument("integer")},
             lambda **args: paper_fill_activities(store, broker, now=now(), **args)))
+        self.registry.register(ToolSpec(
+            "read_fill_ledger",
+            "Read up to ten recent unique owned paper fills for an exact uppercase equity "
+            "symbol and up to five recent account-wide activity page observations. No broker "
+            "refresh. Page observations do not establish continuous or complete coverage, "
+            "opening inventory, or verified cost basis. Historical untrusted evidence.",
+            "portfolio_read", {"symbol": Argument("string", 16), "limit": Argument("integer")},
+            lambda **args: read_fill_ledger(store, **args)))
         hypotheses = HypothesisJournal(store)
         self.registry.register(ToolSpec(
             "record_hypothesis",
