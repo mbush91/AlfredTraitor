@@ -37,7 +37,7 @@ def _point(row, equity):
             "equity": str(equity)}
 
 
-def portfolio_performance(store, limit, now=None):
+def portfolio_performance(store, limit, now=None, *, include_series=False):
     if type(limit) is not int or not 2 <= limit <= 100:
         raise PerformanceError("Snapshot limit must be 2–100")
     now = datetime.now(timezone.utc) if now is None else now
@@ -67,6 +67,9 @@ def portfolio_performance(store, limit, now=None):
                   "cash_flow_adjusted": False, "first": None, "last": None,
                   "equity_change_usd": None, "equity_change_ratio": None,
                   "max_observed_drawdown_ratio": None}
+        if include_series:
+            result["series"] = [{"captured_at": row["captured_at"], "equity": str(equity)}
+                                for row, equity in zip(rows, values)]
         if not rows:
             return result
         result["first"] = _point(rows[0], values[0])
