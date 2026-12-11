@@ -78,7 +78,12 @@ class AdaptiveScheduleTests(unittest.TestCase):
             self.assertEqual(scheduler.choose(self.now),(1800,"flat"))
             budget=DailyBudget(store.connection,Decimal("1"),
                 now=lambda:datetime.fromtimestamp(self.now,timezone.utc))
-            budget.reserve(Decimal("1"))
+            self.assertEqual(scheduler.choose(self.now,Decimal("1"),Decimal("0.2")),
+                             (600,"flat_budget_available"))
+            budget.reserve(Decimal("0.9"))
+            self.assertEqual(scheduler.choose(self.now,Decimal("1"),Decimal("0.2")),
+                             (1800,"budget_low"))
+            budget.reserve(Decimal("0.1"))
             self.assertEqual(scheduler.choose(self.now,Decimal("1")),(1800,"budget_exhausted"))
             journal=OrderJournal(store)
             journal.register("pending","ABC","buy","1","10")
@@ -88,7 +93,7 @@ class AdaptiveScheduleTests(unittest.TestCase):
                 store.connection.execute("UPDATE portfolio_snapshots SET positions_json=?",
                     ('[{"symbol":"ABC","qty":"2"}]',))
             self.assertEqual(scheduler.choose(self.now,Decimal("1")),(60,"exposure"))
-            self.assertEqual(scheduler.choose(self.now+601),(600,"snapshot_unavailable"))
+            self.assertEqual(scheduler.choose(self.now+601),(60,"exposure"))
             with store.connection:
                 store.connection.execute("UPDATE paper_order_intents SET status='corrupt'")
             self.assertEqual(scheduler.choose(self.now),(60,"order_evidence_unavailable"))
@@ -105,3 +110,15 @@ class AdaptiveScheduleTests(unittest.TestCase):
         with Store(self.path) as store:
             row=store.connection.execute("SELECT next_due,reason FROM adaptive_schedule").fetchone()
             self.assertEqual(tuple(row),(self.now+600,"snapshot_unavailable"))
+
+    def test_terminal_fill_after_snapshot_prevents_flat_backoff(self):
+        with Store(self.path) as store:
+            self.snapshot(store)
+            stamp=datetime.fromtimestamp(self.now+1,timezone.utc).isoformat()
+            journal=OrderJournal(store)
+            with patch("alfred.order_journal._now",return_value=stamp):
+                journal.register("filled","ABC","buy","1","10")
+                journal.acknowledge("filled",dict(id="broker-filled",client_order_id="filled",
+                    symbol="ABC",side="buy",type="limit",qty="1",limit_price="10",
+                    status="filled",filled_qty="1"))
+            self.assertEqual(self.schedule(store).choose(self.now+2),(60,"order_state_changed"))
