@@ -109,3 +109,5 @@ Keep the scheduler running. Access from your workstation using an SSH tunnel to 
 The HTML export and authenticated web dashboard both include a historical equity chart and signed portfolio allocation, with cash and gross/net exposure. Charts use committed paper snapshots only; no extra brokerage or AI requests are needed.
 
 The dashboard now reports bounded local owned paper FIFO gross P&L by symbol and prospective hypothesis version. Missing or ambiguous evidence is explicit; the aggregate is withheld when any local cohort is incomplete or omitted. This is historical gross local accounting, not verified account profit, net returns, or strategy validation. See architecture for coverage limits.
+
+Strategy research effectiveness displays recent simulated replays with benchmark returns and assumptions, recent hypothesis versions, linked held-out results, local gross paper FIFO outcomes and historical model conclusions. Coverage is bounded; invalid evidence is marked unavailable. No cross-strategy ranking or validation claim is made. See architecture for exact limits.
