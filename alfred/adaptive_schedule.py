@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+import math
 import re
 
 from alfred.ai_budget import budget_status
@@ -26,7 +27,8 @@ class AdaptiveCadence:
 _REASONS = frozenset({"reserved", "flat", "exposure", "unresolved_orders",
                       "order_evidence_unavailable", "snapshot_unavailable",
                       "budget_exhausted", "budget_unavailable", "budget_low",
-                      "flat_budget_available", "order_state_changed"})
+                      "flat_budget_available", "order_state_changed", "market_closed",
+                      "market_open", "market_clock_unavailable"})
 
 
 class AdaptiveSchedule:
@@ -167,3 +169,34 @@ class AdaptiveSchedule:
             return high, "flat"
         finally:
             self.db.execute("RELEASE adaptive_signals")
+
+    def choose_with_session(self, now, broker, daily_limit=None, cycle_limit=None):
+        """Only flat local evidence permits clock-driven changes to cadence."""
+        delay, reason = self.choose(now, daily_limit, cycle_limit)
+        if reason not in {"flat", "flat_budget_available", "budget_low", "budget_exhausted"}:
+            return delay, reason
+        try:
+            # Import lazily: market_tools depends on portfolio and deployment config.
+            from alfred.market_tools import _time
+            if broker.config.mode != "test":
+                raise ValueError("Paper market clock required")
+            raw = broker.clock()
+            if not isinstance(raw, dict) or type(raw.get("is_open")) is not bool:
+                raise ValueError("Invalid market clock")
+            stamp, opening, closing = (_time(raw[key]).timestamp()
+                                      for key in ("timestamp", "next_open", "next_close"))
+            if (abs(stamp - now) > 60 or opening <= stamp or closing <= stamp
+                    or (raw["is_open"] and (closing >= opening or closing <= now))
+                    or (not raw["is_open"] and (opening >= closing or opening <= now))):
+                raise ValueError("Inconsistent or stale market clock")
+            if raw["is_open"]:
+                if reason in {"budget_low", "budget_exhausted"}:
+                    return delay, reason
+                return self.base_interval, "market_open"
+            # A closure must not schedule beyond the next reported opening
+            # unless the operator's minimum interval requires it.
+            until_open = math.ceil(opening - now)
+            return max(self.cadence.min_interval_seconds,
+                       min(self.cadence.max_interval_seconds, until_open)), "market_closed"
+        except Exception:
+            return self.base_interval, "market_clock_unavailable"

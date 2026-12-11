@@ -19,6 +19,7 @@ class Settings:
     agent_limits: AgentLimits = AgentLimits()
     adaptive_cadence: AdaptiveCadence = AdaptiveCadence()
     monitor_interval_seconds: int | None = None
+    market_session_cadence_enabled: bool = False
 
     @property
     def paper_execution_enabled(self):
@@ -82,5 +83,13 @@ class Settings:
             if monitor != "true":
                 raise ValueError("MONITOR_INTERVAL_SECONDS requires ALPACA_MONITOR_ENABLED=true")
             monitor_interval = bounded_integer("MONITOR_INTERVAL_SECONDS", 60, 86400)
+        session = env.get("MARKET_SESSION_CADENCE_ENABLED", "false")
+        if session not in ("true", "false"):
+            raise ValueError("MARKET_SESSION_CADENCE_ENABLED must be true or false")
+        if session == "true":
+            if not cadence.enabled or agent != "true":
+                raise ValueError("Market session cadence requires adaptive AI scheduling")
+            if monitor == "true" and monitor_interval is None:
+                raise ValueError("Market session cadence requires independent enabled monitoring")
         return cls(mode, interval, model, Path(path), monitor == "true", agent == "true",
-                   risk, limits, cadence, monitor_interval)
+                   risk, limits, cadence, monitor_interval, session == "true")

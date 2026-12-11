@@ -40,6 +40,7 @@ def configuration_report(config):
         "agent_enabled": settings.agent_enabled,
         "agent_limits": asdict(settings.agent_limits),
         "adaptive_cadence": asdict(settings.adaptive_cadence),
+        "market_session_cadence_enabled": settings.market_session_cadence_enabled,
         "paper_execution_enabled": settings.paper_execution_enabled,
         "sec_enabled": config.sec is not None,
         "provider_connectivity_verified": False,
