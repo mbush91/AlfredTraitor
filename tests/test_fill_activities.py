@@ -241,3 +241,14 @@ class FillActivityTests(unittest.TestCase):
             self.assertEqual(store.connection.execute(
                 "SELECT count(*) FROM paper_execution_ledger").fetchone()[0], 20)
             self.assertTrue(report["possibly_truncated"])
+
+    def test_empty_page_before_first_order_preserves_coverage(self):
+        with Store(self.path) as store:
+            store.record_portfolio_snapshot("test", "snapshot",
+                hashlib.sha256(b"paper-account").hexdigest(), self.after, {}, [], [])
+            self.broker.fill_activities.return_value = []
+            self.read(store)
+            report = fill_activities.read_fill_ledger(store, "ABC", 10)
+            self.assertEqual(report["fills"], [])
+            self.assertEqual(report["coverage_observations"][0]["provider_activity_count"], 0)
+            self.assertFalse(report["account_history_complete"])
