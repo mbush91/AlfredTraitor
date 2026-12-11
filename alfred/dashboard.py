@@ -16,6 +16,7 @@ from alfred.openai_agent import OpenAISettings
 from alfred.operational_status import _AGENT_STATUS, _read_operational_status, _timestamp
 from alfred.order_history import paper_order_history
 from alfred.performance import portfolio_performance
+from alfred.dashboard_analytics import allocation, equity_chart
 
 
 def _section(db, tables, table, query, keys, limit=10):
@@ -50,7 +51,11 @@ def dashboard_data(path, *, daily_limit=None, now=None, heartbeat_path=None):
         report["operations"] = _read_operational_status(db, now=now, daily_limit=daily_limit)
         local = SimpleNamespace(connection=db)
         try:
-            perf = portfolio_performance(local, 100, now=now)
+            perf = portfolio_performance(local, 100, now=now, include_series=True)
+            series = perf.pop("series")
+            report["equity_series"] = dict(status="ok" if series else "not_observed",
+                items=series, truncated=perf["truncated"], cash_flow_adjusted=False,
+                broker_refreshed=False)
             # No raw account identifiers, cycle identifiers or account payloads.
             for key in ("first", "last"):
                 if perf[key] is not None:
@@ -58,6 +63,9 @@ def dashboard_data(path, *, daily_limit=None, now=None, heartbeat_path=None):
             report["performance"] = dict(perf, status="ok" if perf["sample_count"] else "not_observed")
         except ValueError:
             report["performance"] = dict(status="unavailable")
+            report["equity_series"] = dict(status="unavailable",items=[],truncated=False,
+                                           cash_flow_adjusted=False,broker_refreshed=False)
+        report["allocation"] = allocation(db, now)
         orders = dict(status="not_observed", items=[], truncated=False)
         if "paper_order_intents" in tables:
             try:
@@ -140,6 +148,9 @@ def _percent(value):
 
 def render_dashboard(report):
     ops, perf = report["operations"], report["performance"]
+    alloc = report["allocation"]
+    allocation_rows = dict(alloc,items=[dict(item,weight=_percent(item["equity_ratio"]))
+                                         for item in alloc["items"]])
     monitor, agent, budget = ops["monitoring"], ops["agent"], ops["ai_budget"]
     first, last = perf.get("first") or {}, perf.get("last") or {}
     sections = [
@@ -158,7 +169,19 @@ def render_dashboard(report):
             ("Observed equity change",_percent(perf.get("equity_change_ratio"))),
             ("Sampled maximum drawdown",_percent(perf.get("max_observed_drawdown_ratio"))),
             ("Snapshot count",perf.get("sample_count"))])+
-            "<p>Not cash-flow adjusted or a verified trading return. Latest 100 snapshots at most.</p>"),
+            "<p>Not cash-flow adjusted or a verified trading return. Latest 100 snapshots at most.</p>"+
+            equity_chart(report["equity_series"])),
+        ("Portfolio allocation", _metrics([
+            ("Evidence",alloc["status"]),("Snapshot (UTC)",alloc["captured_at"]),
+            ("Positions",alloc["position_count"]),("Cash (USD)",alloc["cash_usd"]),
+            ("Cash / equity",_percent(alloc["cash_equity_ratio"])),
+            ("Gross exposure (USD)",alloc["gross_market_value_usd"]),
+            ("Net exposure (USD)",alloc["net_market_value_usd"]),
+            ("Gross exposure / equity",_percent(alloc["gross_equity_ratio"])),
+            ("Net exposure / equity",_percent(alloc["net_equity_ratio"]))])+
+            _table(allocation_rows,[("symbol","Symbol"),("qty","Signed quantity"),
+                ("market_value_usd","Signed market value (USD)"),("weight","Value / equity")])+
+            "<p>Latest persisted paper snapshot; not atomic broker state. Gross sums absolute values; net sums signed values. Ratios require positive equity and need not sum to 100%. Totals cover the entire supported snapshot; top 20 positions by absolute value shown.</p>"),
         ("Estimated AI generation spending", _metrics([
             ("UTC day",budget["utc_day"]),("Evidence",budget["status"]),("Daily cap (USD)",budget["limit_usd"]),
             ("Accounted (USD)",budget["accounted_usd"]),("Remaining (USD)",budget["remaining_usd"]),
