@@ -19,12 +19,19 @@ jobs:
       - run: docker run --rm --read-only --entrypoint python alfredtraitor:ci -m alfred.preflight
       - run: docker run --rm --read-only --volume /data --cap-drop ALL --security-opt no-new-privileges --entrypoint python alfredtraitor:ci -m alfred.storage_probe
       - run: docker run --rm alfredtraitor:ci --once
-      - run: >-
-          docker run --rm --entrypoint sh alfredtraitor:ci -c
-          'python -m alfred --once &&
-          python -m alfred.backup /data/alfred.db /data/backup.db &&
-          python -m alfred.backup /data/backup.db /data/recovered.db &&
-          test -s /data/recovered.db'
+      - name: Exercise offline backup and restore under container restrictions
+        run: >-
+          docker run --rm --network none --read-only --volume /data
+          --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
+          --cap-drop ALL --security-opt no-new-privileges
+          --entrypoint sh alfredtraitor:ci -ec
+          'python -m alfred --once;
+          python -m alfred.backup /data/alfred.db /data/backup.db;
+          python -m alfred.recovery_check /data/backup.db;
+          python -m alfred.backup /data/backup.db /data/recovered.db;
+          DATABASE_PATH=/data/recovered.db CYCLE_INTERVAL_SECONDS=3600 python -m alfred --once;
+          python -m alfred.operational_status --database /data/recovered.db;
+          python -c "import sqlite3; a=sqlite3.connect(\"/data/alfred.db\"); b=sqlite3.connect(\"/data/recovered.db\"); original=set(a.execute(\"SELECT cycle_id FROM decisions\")); restored=set(b.execute(\"SELECT cycle_id FROM decisions\")); assert len(original)==1 and original < restored and len(restored)==2"'
       - name: Check scheduler heartbeat in restricted container
         run: |
           container=$(docker run -d --read-only --volume /data --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m --cap-drop ALL --security-opt no-new-privileges alfredtraitor:ci)

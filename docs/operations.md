@@ -35,6 +35,26 @@ no backup process is running.
 
 Copy the export to encrypted, access-controlled storage outside the Docker
 volume, verify the transferred file's checksum and test recovery periodically.
+Before using a private, quiescent export for recovery, check it independently
+(for example, while the temporary volume copy still exists):
+
+```sh
+docker compose exec -T alfred python -m alfred.recovery_check "/data/backup-$stamp.db"
+```
+
+For an off-host copy, run the same module against a read-only mount of a
+trusted staging copy. The command checks SQLite integrity, required core
+journal tables and columns, and declared foreign-key consistency. It rejects
+sidecars, symlink targets and WAL-format headers; it uses immutable SQLite
+mode and therefore must **never** be pointed at an active database or a file
+that may change during the check. It creates no database files and prints
+fixed JSON flags, not journal data or file paths. Exit 1 indicates failure.
+This is not a full semantic schema audit, authenticity/checksum verification,
+proof of backup freshness, or brokerage reconciliation. It does not authorize
+execution. The offline CI smoke now restores an export to a distinct scratch
+database, starts one disabled scheduler cycle, and verifies that the original
+decision survives alongside the new decision. This does not test your host's
+actual volume or backup transfer process.
 After confirming the export is safely stored, remove the temporary volume
 copy with a targeted command. Apply your retention policy to exports. Never
 run docker compose down -v as part of routine maintenance.
