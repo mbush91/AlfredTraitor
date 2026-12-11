@@ -10,7 +10,7 @@ from alfred.paper_gateway import PaperGateway, replacement_client_id
 from alfred.technical import indicators
 from alfred.replay import sma_replay, sma_holdout, sma_walk_forward
 from alfred.performance import portfolio_performance
-from alfred.order_history import paper_order_history
+from alfred.order_history import paper_order_history, paper_execution_pnl
 from alfred.research_memory import (cycle_research_evidence, recent_replay_results,
                                     recent_symbol_research)
 from alfred.hypotheses import HypothesisJournal
@@ -167,6 +167,15 @@ class ScheduledAgent:
             "state or retry uncertain writes from this report.",
             "portfolio_read", {"limit": Argument("integer")},
             lambda limit: paper_order_history(store, limit)))
+        self.registry.register(ToolSpec(
+            "paper_execution_pnl",
+            "Analyze all locally owned paper orders for one uppercase equity symbol, up to "
+            "limit 1-100. Reports gross purchase and sale notionals, quantities and a gross "
+            "cash difference only when all orders are terminal, quantities balance and "
+            "prices are known. No broker refresh, verified account cost basis, actual "
+            "realized P&L, fees or strategy attribution. Historical untrusted evidence.",
+            "analysis", {"symbol": Argument("string", 16), "limit": Argument("integer")},
+            lambda **args: paper_execution_pnl(store, **args)))
         hypotheses = HypothesisJournal(store)
         self.registry.register(ToolSpec(
             "record_hypothesis",
