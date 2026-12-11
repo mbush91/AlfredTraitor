@@ -56,6 +56,7 @@ class OpenAISettings:
     input_rate: Decimal
     output_rate: Decimal
     reasoning: str
+    daily_budget: Decimal | None = None
 
     @classmethod
     def from_env(cls, env=None):
@@ -87,16 +88,22 @@ class OpenAISettings:
             raise ValueError("Invalid OPENAI_API_KEY")
         if effort not in ("none","minimal","low","medium","high","xhigh","max"):
             raise ValueError("Invalid AI_REASONING_EFFORT")
+        cycle_budget = decimal("AI_CYCLE_BUDGET_USD")
+        daily_budget = (cycle_budget * 10 if env.get("AI_DAILY_BUDGET_USD", "") == ""
+                        else decimal("AI_DAILY_BUDGET_USD"))
+        if daily_budget < Decimal("0.000000001"):
+            raise ValueError("Invalid AI_DAILY_BUDGET_USD")
         return cls(model,key,integer("AI_MAX_INPUT_TOKENS",1,1000000),
                    integer("AI_MAX_OUTPUT_TOKENS",16,32768),
-                   decimal("AI_CYCLE_BUDGET_USD"),decimal("AI_INPUT_USD_PER_MTOK"),
-                   decimal("AI_OUTPUT_USD_PER_MTOK"),effort)
+                   cycle_budget,decimal("AI_INPUT_USD_PER_MTOK"),
+                   decimal("AI_OUTPUT_USD_PER_MTOK"),effort,daily_budget)
 
 
 class OpenAIAgent:
-    def __init__(self, settings, transport=http_transport):
+    def __init__(self, settings, transport=http_transport, *, daily_budget=None):
         self.settings = settings
         self.transport = transport
+        self.daily_budget = daily_budget
         self.spent = Decimal(0)
         self.blocked = False
 
@@ -138,6 +145,8 @@ class OpenAIAgent:
             reserve = self._cost(count,self.settings.max_output)
             if self.spent+reserve > self.settings.budget:
                 raise ModelError("Cycle model budget exhausted")
+            reservation = (self.daily_budget.reserve(reserve)
+                           if self.daily_budget is not None else None)
         except ModelError:
             raise
         except Exception:
@@ -149,7 +158,10 @@ class OpenAIAgent:
             inputs, outputs = usage["input_tokens"], usage["output_tokens"]
             if type(inputs) is not int or type(outputs) is not int or not 0 <= inputs <= count or not 0 <= outputs <= self.settings.max_output:
                 raise ValueError("Usage outside reservation")
-            self.spent += self._cost(inputs,outputs)-reserve
+            actual = self._cost(inputs,outputs)
+            if self.daily_budget is not None:
+                self.daily_budget.settle(reservation, actual)
+            self.spent += actual-reserve
         except Exception:
             self.blocked = True
             raise ModelError("Model generation or usage uncertain; reserved cost retained") from None
