@@ -11,6 +11,7 @@ from alfred.portfolio import PortfolioMonitor, run_monitored_cycle
 from alfred.store import Store
 from alfred.market_tools import MarketData
 from alfred.openai_agent import OpenAIAgent
+from alfred.ai_budget import DailyBudget
 from alfred.scheduled_agent import ScheduledAgent
 from alfred.health import Heartbeat, wait_until
 from alfred.scheduler_lock import SchedulerBusy, SchedulerLock
@@ -49,8 +50,9 @@ def run_scheduler(config, once, database_path):
         if settings.agent_enabled:
             model_settings = config.model
             sec = config.sec
+            budget = DailyBudget(store.connection, model_settings.daily_budget)
             agent = ScheduledAgent(store, broker, MarketData(broker_config),
-                                   model_settings.model, lambda: OpenAIAgent(model_settings),
+                                   model_settings.model, lambda: OpenAIAgent(model_settings, daily_budget=budget),
                                    risk_settings=settings.risk_settings, sec=sec)
         while not stop.is_set():
             heartbeat.mark("busy")
