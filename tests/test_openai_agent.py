@@ -1,4 +1,5 @@
 import unittest
+import json
 from decimal import Decimal
 from unittest.mock import Mock
 from alfred.openai_agent import OpenAISettings, OpenAIAgent, ModelError
@@ -110,3 +111,12 @@ class AdapterTests(unittest.TestCase):
         for value in ("0","NaN","-1","1e999999"):
             with self.assertRaises(ValueError):
                 OpenAISettings.from_env(dict(self.env,AI_CYCLE_BUDGET_USD=value))
+
+    def test_startup_context_is_in_preflight_and_generation_as_untrusted_data(self):
+        self.request["startup_context"]={"trust":"untrusted","note":"historical fixture"}
+        agent,transport=self.adapter([{"input_tokens":500},self.response()])
+        agent(self.request)
+        count,generate=[x.args[3] for x in transport.call_args_list]
+        self.assertEqual(json.loads(count["input"])["startup_context"],self.request["startup_context"])
+        self.assertEqual(count["input"],generate["input"])
+        self.assertIn("startup",generate["instructions"].lower())

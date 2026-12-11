@@ -25,7 +25,7 @@ def paper_order_history(store, limit):
     return _read_orders(store, limit)
 
 
-def _read_orders(store, limit, symbol=None, client_order_id=None):
+def _read_orders(store, limit, symbol=None, client_order_id=None, unresolved_only=False):
     """Shared validation; symbol-filtered rows are internal, not model payloads."""
     result = {"source": "paper_order_journal", "mode": "test",
               "broker_refreshed": False, "truncated": False, "orders": []}
@@ -56,6 +56,9 @@ def _read_orders(store, limit, symbol=None, client_order_id=None):
         else:
             where = " WHERE o.symbol=? " if symbol is not None else ""
             params = (symbol, limit + 1) if symbol is not None else (limit + 1,)
+        if unresolved_only:
+            where += (" AND " if where else " WHERE ") + (
+                "o.status NOT IN ('filled','canceled','expired','rejected','not_submitted') ")
         rows = db.execute(
             """SELECT o.client_order_id, o.identity_hash, o.symbol, o.side, o.qty,
                       o.limit_price, o.broker_order_id, o.status, o.filled_qty,
