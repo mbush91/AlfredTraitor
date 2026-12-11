@@ -137,7 +137,7 @@ class PaperFIFOTests(unittest.TestCase):
         self.broker.fill_activities.assert_not_called()
         self.broker.submit_limit_order.assert_not_called()
 
-    def tagged_order(self, store, journal, cycle, side, qty, price, version=1):
+    def tagged_order(self, store, journal, cycle, side, qty, price, version=1, status="filled", filled=None):
         from alfred.scheduled_agent import _client_id
         from dataclasses import make_dataclass
         Result = make_dataclass("Result", ["status", "code", "broker_status"])
@@ -146,8 +146,8 @@ class PaperFIFOTests(unittest.TestCase):
         # acknowledgment offline with the same durable owned-order journal.
         def submit(actual_id, proposal):
             self.assertEqual(actual_id, cid)
-            self.order(journal, cid, side, qty, price)
-            return Result("acknowledged", "broker_acknowledged", "filled")
+            self.order(journal, cid, side, qty, price, status=status, filled=filled)
+            return Result("acknowledged", "broker_acknowledged", status)
         model = Mock(side_effect=[
             dict(type="tool", name="submit_hypothesis_paper_order", id="submit",
                 arguments=dict(name="trend", version=version, symbol="ABC", side=side,
@@ -245,3 +245,54 @@ class PaperFIFOTests(unittest.TestCase):
         self.broker.account.assert_not_called()
         self.broker.fill_activities.assert_not_called()
         self.broker.submit_limit_order.assert_not_called()
+
+    def test_replacement_chain_inherits_original_hypothesis_version(self):
+        from alfred.paper_gateway import replacement_client_id
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.hypotheses(store)
+            root=self.tagged_order(store,journal,"root","buy","3","10",
+                                   status="canceled",filled="1")
+            child=replacement_client_id(root)
+            journal.register(child,"ABC","buy","2","1000",replacement_of=root)
+            journal.acknowledge(child,dict(id="broker-"+child,client_order_id=child,
+                symbol="ABC",side="buy",type="limit",qty="2",limit_price="1000",
+                status="canceled",filled_qty="1",filled_avg_price="11"))
+            grandchild=replacement_client_id(child)
+            journal.register(grandchild,"ABC","buy","1","1000",replacement_of=child)
+            journal.acknowledge(grandchild,dict(id="broker-"+grandchild,client_order_id=grandchild,
+                symbol="ABC",side="buy",type="limit",qty="1",limit_price="1000",
+                status="filled",filled_qty="1",filled_avg_price="12"))
+            sale=self.tagged_order(store,journal,"sale","sell","2","15")
+            self.collect(store,[self.fill(root,"buy","1","10","1","2","01"),
+                self.fill(child,"buy","1","11","1","1","02"),
+                self.fill(grandchild,"buy","1","12","1","0","03"),
+                self.fill(sale,"sell","2","15","2","0","04")])
+        with Store(self.path) as store:
+            report=self.strategy_report(store)
+            self.assertEqual(report["status"],"hypothesis_fifo_calculated")
+            self.assertEqual(Decimal(report["hypothesis_fifo_gross_pnl_usd"]),Decimal("9"))
+            self.assertEqual(Decimal(report["remaining_cost_basis_usd"]),Decimal("12"))
+            self.assertEqual(self.strategy_report(store,2)["status"],"no_hypothesis_fills")
+            with store.connection:
+                store.connection.execute("UPDATE paper_replacement_lineage SET original_client_order_id=? WHERE successor_client_order_id=?",(grandchild,child))
+            with self.assertRaises(ValueError):
+                self.strategy_report(store)
+
+    def test_lineage_cannot_reserve_wrong_remainder_or_non_canceled_parent(self):
+        from alfred.paper_gateway import replacement_client_id
+        with Store(self.path) as store:
+            journal=self.seed(store)
+            self.order(journal,"parent","buy","3","10",status="canceled",filled="1")
+            child=replacement_client_id("parent")
+            for cid,side,qty,parent in ((child,"buy","1","parent"),
+                                       (child,"sell","2","parent"),
+                                       ("fake","buy","2","parent"),
+                                       (child,"buy","2","missing")):
+                with self.assertRaises(ValueError):
+                    journal.register(cid,"ABC",side,qty,"1000",replacement_of=parent)
+            self.order(journal,"filled","buy","1","10")
+            with self.assertRaises(ValueError):
+                journal.register(replacement_client_id("filled"),"ABC","buy","1","1000",
+                                 replacement_of="filled")
+            self.assertEqual(store.connection.execute("SELECT count(*) FROM paper_replacement_lineage").fetchone()[0],0)
