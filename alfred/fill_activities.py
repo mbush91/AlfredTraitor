@@ -202,11 +202,17 @@ def read_fill_ledger(store, symbol, limit):
         if len(tables) != 2:
             raise ValueError("Incomplete execution ledger")
         identity = _bound_identity(db)
-        rows = db.execute("""SELECT l.*,o.identity_hash AS owner_identity,o.symbol AS owner_symbol,
-            o.side AS owner_side FROM paper_execution_ledger l LEFT JOIN paper_order_intents o
-            ON o.client_order_id=l.client_order_id WHERE l.symbol=?
-            ORDER BY l.execution_key DESC,l.activity_sha256 DESC LIMIT ?""",
-            (symbol, limit + 1)).fetchall()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                      "AND name='paper_order_intents'").fetchone() is None:
+            if db.execute("SELECT 1 FROM paper_execution_ledger LIMIT 1").fetchone():
+                raise ValueError("Missing owned order journal")
+            rows = []
+        else:
+            rows = db.execute("""SELECT l.*,o.identity_hash AS owner_identity,o.symbol AS owner_symbol,
+                o.side AS owner_side FROM paper_execution_ledger l LEFT JOIN paper_order_intents o
+                ON o.client_order_id=l.client_order_id WHERE l.symbol=?
+                ORDER BY l.execution_key DESC,l.activity_sha256 DESC LIMIT ?""",
+                (symbol, limit + 1)).fetchall()
         report["truncated"] = len(rows) > limit
         for row in rows[:limit]:
             item = json.loads(row["evidence_json"])
