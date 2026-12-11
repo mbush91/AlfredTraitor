@@ -8,7 +8,8 @@ from alfred.market_tools import _symbol, _time
 
 # Explicit allowlist prevents exposing broker mutations, portfolio data, or
 # recursively embedding historical memory reports.
-_REPLAY_TOOLS = ("sma_replay", "sma_holdout", "sma_walk_forward")
+_SMA_REPLAY_TOOLS = ("sma_replay", "sma_holdout", "sma_walk_forward")
+_REPLAY_TOOLS = (*_SMA_REPLAY_TOOLS, "strategy_replay", "strategy_holdout", "strategy_walk_forward")
 _RESEARCH_TOOLS = (
     "discover_assets", "latest_quote", "historical_bars", "recent_news",
     "recent_sec_filings", "sec_financial_facts", "technical_indicators",
@@ -119,11 +120,18 @@ def _replay_summary(row, symbol):
                 or args["cost_bps"] != result["cost_bps_per_side"]):
             raise ValueError("Invalid replay provenance")
         params = {"cost_bps": args["cost_bps"]}
-        if tool == "sma_replay":
+        if tool.startswith("strategy_"):
+            if (args["family"] not in ("momentum","mean_reversion","breakout")
+                    or result["family"] != args["family"] or result["strategy_validated"] is not False):
+                raise ValueError("Invalid strategy family provenance")
+            params["family"] = args["family"]
+        elif "family" in args or "family" in result:
+            raise ValueError("Unexpected strategy family")
+        if tool in ("sma_replay","strategy_replay"):
             fields = {"period": (2, 50)}
         else:
             fields = {"training_bars": (1, 99), "period_a": (2, 50), "period_b": (2, 50)}
-            if tool == "sma_walk_forward":
+            if tool in ("sma_walk_forward","strategy_walk_forward"):
                 fields["test_bars"] = (1, 49)
         for key, (low, high) in fields.items():
             value = args[key]
@@ -139,7 +147,7 @@ def _replay_summary(row, symbol):
             "method_version": result["method_version"], "parameters": params,
             "fold_count": None, "bars_sha256": None,
         }
-        if tool == "sma_walk_forward":
+        if tool in ("sma_walk_forward","strategy_walk_forward"):
             count = result["fold_count"]
             if type(count) is not int or not 2 <= count <= 5 or len(result["folds"]) != count:
                 raise ValueError("Invalid replay folds")
@@ -147,7 +155,7 @@ def _replay_summary(row, symbol):
             strategy = metrics["strategy_compounded_return_ratio"]
             benchmark = metrics["benchmark_compounded_return_ratio"]
             summary.update(fold_count=count, bars_sha256=_digest(result["bars_sha256"]))
-        elif tool == "sma_holdout":
+        elif tool in ("sma_holdout","strategy_holdout"):
             strategy = result["holdout"]["strategy"]["return_ratio"]
             benchmark = result["holdout"]["buy_and_hold"]["return_ratio"]
             summary.update(fold_count=1,
