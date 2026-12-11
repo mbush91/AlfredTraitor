@@ -146,3 +146,85 @@ def sma_holdout(market, symbol, timeframe, start, end, training_bars,
                     "selected_period": selected, "training": training, "holdout": holdout}
     except Exception:
         raise MarketError("Holdout evidence unavailable or invalid") from None
+
+
+def sma_walk_forward(market, symbol, timeframe, start, end, training_bars,
+                     test_bars, period_a, period_b, cost_bps):
+    """Rolling training selection with nonoverlapping scored test windows."""
+    _limit(training_bars, 98, 1)
+    _limit(test_bars, 49, 1)
+    _limit(period_a, 50, 2)
+    _limit(period_b, 50, 2)
+    _limit(cost_bps, 1000, 0)
+    warmup = max(period_a, period_b)
+    if period_a == period_b or training_bars <= warmup or training_bars + 2*test_bars > 100:
+        raise MarketError("Invalid walk-forward windows or candidates")
+    try:
+        data, rows, closes, _, excluded = _completed_bars(
+            market, symbol, timeframe, start, end)
+        count = (len(rows) - training_bars) // test_bars
+        if not 2 <= count <= 5 or _time(data["retrieved_at"]) > market.now():
+            raise MarketError("Walk-forward requires two to five complete test windows")
+        stamps = [_time(row["timestamp"]) for row in rows]
+        if any(a + _DURATIONS[timeframe] > b for a, b in zip(stamps, stamps[1:])):
+            raise MarketError("Overlapping replay bars")
+
+        def digest(segment):
+            encoded = json.dumps(segment, sort_keys=True, ensure_ascii=True,
+                                 separators=(",", ":"), allow_nan=False).encode()
+            return hashlib.sha256(encoded).hexdigest()
+
+        with localcontext() as ctx:
+            ctx.prec = 34
+            rate = Decimal(cost_bps) / 10000
+            folds = []
+            strategy_factor = benchmark_factor = Decimal(1)
+            for i in range(count):
+                boundary = training_bars + i * test_bars
+                first = boundary - training_bars
+                last = boundary + test_bars
+                train, train_closes = rows[first:boundary], closes[first:boundary]
+                candidates = [
+                    {"period": period, "return_ratio": _simulate(
+                        train, train_closes, period, rate, warmup=warmup)["return_ratio"]}
+                    for period in sorted((period_a, period_b))
+                ]
+                selected = max(candidates, key=lambda item: Decimal(item["return_ratio"]))["period"]
+                # Trailing training bars supply signal history, not simulated
+                # positions or P&L. The first scored fill is at the test open.
+                held = rows[boundary-warmup:last]
+                held_closes = closes[boundary-warmup:last]
+                strategy = _simulate(held, held_closes, selected, rate, warmup=warmup)
+                benchmark = _simulate(held, held_closes, selected, rate,
+                                      benchmark=True, warmup=warmup)
+                strategy_factor *= 1 + Decimal(strategy["return_ratio"])
+                benchmark_factor *= 1 + Decimal(benchmark["return_ratio"])
+                folds.append({
+                    "training_first_bar_at": train[0]["timestamp"],
+                    "training_last_bar_at": train[-1]["timestamp"],
+                    "test_first_bar_at": rows[boundary]["timestamp"],
+                    "test_last_bar_at": rows[last-1]["timestamp"],
+                    "training_candidates": candidates, "selected_period": selected,
+                    "strategy": strategy, "buy_and_hold": benchmark,
+                })
+            return {
+                "source": "alpaca", "feed": data["feed"], "symbol": symbol,
+                "currency": "USD", "adjustment": "raw", "timeframe": timeframe,
+                "start": start, "end": end, "retrieved_at": data["retrieved_at"],
+                "bar_count": len(rows), "excluded_partial_bars": excluded,
+                "bars_sha256": digest(rows), "method_version": 1,
+                "selection_rule": "max_training_net_return_then_smaller_period",
+                "training_bars": training_bars, "test_bars": test_bars,
+                "warmup_bars": warmup, "cost_bps_per_side": cost_bps,
+                "initial_equity_per_fold": str(_INITIAL), "fold_count": count,
+                "unused_completed_bars": len(rows) - training_bars - count*test_bars,
+                "folds": folds,
+                "aggregate": {
+                    "strategy_compounded_return_ratio": str(strategy_factor - 1),
+                    "benchmark_compounded_return_ratio": str(benchmark_factor - 1),
+                    "cash_return_ratio": "0",
+                    "excess_compounded_return_ratio": str(strategy_factor - benchmark_factor),
+                },
+            }
+    except Exception:
+        raise MarketError("Walk-forward evidence unavailable or invalid") from None
