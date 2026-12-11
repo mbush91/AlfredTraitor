@@ -761,3 +761,33 @@ class ReplayMemoryTests(unittest.TestCase):
             model=self.run_cycle(store,"review",[("assess_experiment_plan",dict(plan_id="test-plan"))])
             self.assertEqual(model.call_args.args[0]["observations"][0]["result"]["status"],"coverage_incomplete")
             self.assertNotIn("bad-secret",str(dashboard_data(self.path)["experiment_lifecycle"]))
+
+    def test_family_replay_links_to_hypothesis_and_dashboard_without_losing_identity(self):
+        from alfred.dashboard import dashboard_data, render_dashboard
+        with Store(self.path) as store:
+            self.create_hypothesis(store)
+            self.run_cycle(store,"family",[
+                ("strategy_holdout",dict(self.args(),family="momentum",
+                    training_bars=6,period_a=2,period_b=3))])
+            model=self.run_cycle(store,"link-family",[
+                ("link_hypothesis_evaluation",dict(name="trend",version=1,
+                    evidence_cycle_id="family",evidence_call_id="call-0")),
+                ("review_hypothesis",dict(name="trend",version=1,symbol="ABC",
+                    evaluation_limit=2,history_limit=100))])
+            obs=model.call_args.args[0]["observations"]
+            self.assertEqual(obs[0]["status"],"ok")
+            self.assertEqual(obs[1]["status"],"ok")
+            self.assertEqual(obs[1]["result"]["evaluations"][0]["evidence"]["parameters"]["family"],"momentum")
+            report=dashboard_data(self.path)
+            self.assertEqual(report["research_effectiveness"]["recent_replays"]["items"][0]["family"],"momentum")
+            self.assertIn("momentum",render_dashboard(report))
+            with store.connection:
+                row=store.connection.execute("SELECT result_json FROM agent_calls WHERE cycle_id='family'").fetchone()
+                result=json.loads(row[0])
+                result["family"]="breakout"
+                store.connection.execute("UPDATE agent_calls SET result_json=? WHERE cycle_id='family'",(json.dumps(result),))
+            with self.assertRaises(ValueError):
+                recent_replay_results(store,"ABC","strategy_holdout",5)
+            report=dashboard_data(self.path)["research_effectiveness"]
+            self.assertEqual(report["recent_replays"]["items"][0]["status"],"unavailable")
+            self.assertEqual(report["scopes"]["items"][0]["evaluation_status"],"unavailable")
