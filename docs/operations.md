@@ -334,3 +334,7 @@ and investigate uncertain calls and clock problems. Local amounts are
 estimates, exclude other callers and untracked historical usage, and are
 not provider billing or trade readiness verification. No paid API calls
 are made by these probes.
+
+## Private operator dashboard
+
+Run `docker compose exec -T alfred python -m alfred.dashboard` to emit an HTML document to stdout. Use the host's usual Docker authorization and a private destination outside the source checkout (see README). The report is a point-in-time read of committed SQLite/WAL state through a read-only connection; it makes no network calls, acquires no scheduler or execution lock, and does not start a server. All text is HTML escaped and the document disallows script and external resources. A missing database or invalid core diagnostics fails with a generic message on stderr and nonzero exit status; discard any incomplete redirected file. Isolated performance/order/history errors are marked unavailable. No credential values, raw provider payloads, account identifiers or broker order IDs are deliberately included. Model-authored text may nevertheless contain sensitive data, so treat all reports as confidential. The heartbeat is a separate local observation, not part of the SQLite transaction. Equity changes are sampled and not cash-flow adjusted; estimated AI costs are not billing. Tables show at most ten recent records, with excerpts and truncation markers. No automatic refresh, public port, trading controls or readiness claim is provided.
