@@ -132,3 +132,84 @@ class AgentPaperTests(unittest.TestCase):
             main()
             self.assertEqual(agent.call_args.kwargs["risk_settings"],self.risk)
             agent.return_value.run.assert_called_once()
+
+    def hypothesis(self, version=0):
+        return dict(type="tool", name="record_hypothesis", id="hypothesis",
+            arguments=dict(name="trend", expected_version=version,
+                statement="Trend may persist", evaluation_plan="Evaluate paper execution"))
+
+    def tagged(self, cid="tagged", version=1, **changes):
+        call = self.call(cid, name="trend", version=version, **changes)
+        call["name"] = "submit_hypothesis_paper_order"
+        return call
+
+    def read_tags(self, version=1):
+        return dict(type="tool", name="read_hypothesis_orders", id="read",
+            arguments=dict(name="trend", version=version, limit=5))
+
+    def test_hypothesis_order_link_committed_before_gateway_and_read_after_restart(self):
+        self.assertEqual(self.agent(Mock(side_effect=[self.hypothesis(),self.finish()]),
+            False).run("research").status,"completed")
+        original = self.broker.submit_limit_order.side_effect
+        def submit(symbol, side, qty, price, cid):
+            with Store(self.path) as second:
+                link = second.connection.execute(
+                    "SELECT name,version,client_order_id FROM hypothesis_order_links").fetchone()
+                self.assertEqual(tuple(link), ("trend",1,cid))
+            return original(symbol,side,qty,price,cid)
+        self.broker.submit_limit_order.side_effect = submit
+        model = Mock(side_effect=[self.tagged(),self.finish()])
+        self.assertEqual(self.agent(model).run("trade").status,"completed")
+        result = self.observations("trade")[0]
+        self.assertEqual(result["status"],"acknowledged")
+        self.assertEqual(result["hypothesis_version"],1)
+        cid = result["client_order_id"]
+        self.broker.reset_mock()
+        with Store(self.path) as restarted:
+            read = Mock(side_effect=[self.read_tags(),self.finish()])
+            self.assertEqual(self.agent(read,False,restarted).run("read").status,"completed")
+            obs = read.call_args.args[0]["observations"][0]
+            self.assertEqual(obs["status"],"ok")
+            self.assertFalse(obs["result"]["strategy_attribution_verified"])
+            link = obs["result"]["orders"][0]
+            self.assertEqual(link["client_order_id"],cid)
+            self.assertEqual(link["cycle_id"],"trade")
+            self.assertEqual(link["order"]["status"],"new")
+            self.assertEqual(link["order"]["filled_qty"],"0")
+        self.broker.account.assert_not_called()
+        self.broker.submit_limit_order.assert_not_called()
+
+    def test_invalid_hypothesis_disabled_execution_and_risk_denial(self):
+        self.assertEqual(self.agent(Mock(side_effect=[self.hypothesis(),self.finish()]),
+            False).run("research").status,"completed")
+        invalid = Mock(side_effect=[self.tagged(version=9),self.finish()])
+        self.assertEqual(self.agent(invalid).run("invalid").status,"completed")
+        self.assertEqual(invalid.call_args.args[0]["observations"][0]["status"],"tool_error")
+        self.broker.account.assert_not_called()
+        disabled = Mock(side_effect=[self.tagged(),self.finish()])
+        self.assertEqual(self.agent(disabled,False).run("disabled").status,"completed")
+        self.assertEqual(disabled.call_args.args[0]["observations"][0]["status"],"unavailable")
+        denied = Mock(side_effect=[self.tagged(qty="6"),self.read_tags(),self.finish()])
+        self.assertEqual(self.agent(denied).run("denied").status,"completed")
+        obs = denied.call_args.args[0]["observations"]
+        self.assertEqual(obs[0]["result"]["code"],"order_cap")
+        self.assertEqual(len(obs[1]["result"]["orders"]),1)
+        self.assertIsNone(obs[1]["result"]["orders"][0]["order"])
+        self.broker.submit_limit_order.assert_not_called()
+
+    def test_version_isolation_and_untagged_orders_not_inferred(self):
+        self.assertEqual(self.agent(Mock(side_effect=[self.hypothesis(),self.finish()]),
+            False).run("v1").status,"completed")
+        self.assertEqual(self.agent(Mock(side_effect=[self.hypothesis(1),self.finish()]),
+            False).run("v2").status,"completed")
+        model = Mock(side_effect=[self.tagged(version=1,qty="6"),self.read_tags(2),self.finish()])
+        self.assertEqual(self.agent(model).run("tagged").status,"completed")
+        self.assertEqual(model.call_args.args[0]["observations"][1]["result"]["orders"],[])
+        untagged = Mock(side_effect=[self.call(),self.finish()])
+        self.assertEqual(self.agent(untagged).run("untagged").status,"completed")
+        read = Mock(side_effect=[self.read_tags(),self.finish()])
+        self.assertEqual(self.agent(read,False).run("read").status,"completed")
+        links = read.call_args.args[0]["observations"][0]["result"]["orders"]
+        self.assertEqual(len(links),1)
+        self.assertIsNone(links[0]["order"])
+        self.broker.submit_limit_order.assert_called_once()
