@@ -109,3 +109,90 @@ class HypothesisTests(unittest.TestCase):
             self.assertEqual(req["observations"][0]["status"], "unavailable")
             self.assertEqual(store.connection.execute(
                 "SELECT count(*) FROM strategy_hypotheses").fetchone()[0], 0)
+
+    def review(self, version=1, symbol="ABC", cid="review"):
+        return self.call("review_hypothesis", dict(name="trend", version=version,
+            symbol=symbol, evaluation_limit=5, history_limit=100), cid)
+
+    def conclusion(self, cid="note", **changes):
+        return self.call("record_hypothesis_conclusion", dict(name="trend", version=1,
+            symbol="ABC", review_cycle_id="-", review_call_id="review",
+            confidence="insufficient", conclusion="No observed fills yet",
+            weaknesses="No held-out or paper evidence", next_steps="Collect more evidence") | changes, cid)
+
+    def conclusions(self, version=1, symbol="ABC", limit=5, cid="notes"):
+        return self.call("read_hypothesis_conclusions", dict(name="trend", version=version,
+            symbol=symbol, limit=limit), cid)
+
+    def test_conclusion_persists_exact_review_and_isolated_version_after_restart(self):
+        with Store(self.path) as store:
+            obs = self.cycle(store, "learn", self.record(), self.review(), self.conclusion(),
+                             self.conclusion(cid="repeat"))
+            self.assertEqual([o["status"] for o in obs], ["ok"]*4)
+            self.assertEqual(obs[2]["result"]["status"], "recorded")
+            self.assertEqual(obs[3]["result"]["status"], "already_recorded")
+            self.assertEqual(obs[2]["result"]["review_cycle_id"], "learn")
+        with Store(self.path) as store:
+            obs = self.cycle(store, "recall", self.record(expected_version=1),
+                             self.conclusions(), self.conclusions(version=2,cid="v2"),
+                             self.conclusions(symbol="XYZ",cid="other"))
+            report=obs[1]["result"]
+            self.assertEqual(obs[1]["trust"],"untrusted")
+            self.assertFalse(report["strategy_validated"])
+            self.assertEqual(len(report["conclusions"]),1)
+            note=report["conclusions"][0]
+            self.assertEqual(note["confidence"],"insufficient")
+            self.assertEqual(note["conclusion"],"No observed fills yet")
+            self.assertEqual(note["weaknesses"],"No held-out or paper evidence")
+            self.assertEqual(note["next_steps"],"Collect more evidence")
+            self.assertEqual(note["review_cycle_id"],"learn")
+            self.assertEqual(note["review_call_id"],"review")
+            self.assertEqual(note["model"],"fixture")
+            self.assertEqual(note["paper_status"],"no_hypothesis_fills")
+            self.assertEqual(note["evaluation_count"],0)
+            self.assertEqual(len(note["review_sha256"]),64)
+            self.assertEqual(obs[2]["result"]["conclusions"],[])
+            self.assertEqual(obs[3]["result"]["conclusions"],[])
+        self.broker.submit_limit_order.assert_not_called()
+        self.broker.account.assert_not_called()
+        self.market.bars.assert_not_called()
+
+    def test_conclusion_rejects_missing_wrong_scope_failed_and_conflicting_sources(self):
+        with Store(self.path) as store:
+            self.cycle(store,"initial",self.record(),self.review())
+            obs=self.cycle(store,"invalid",
+                self.conclusion(cid="missing",review_call_id="missing"),
+                self.conclusion(cid="scope",review_cycle_id="initial",symbol="XYZ"),
+                self.conclusion(cid="wrong-tool",review_cycle_id="initial",review_call_id="write"),
+                self.conclusion(cid="bad-confidence",review_cycle_id="initial",confidence="certain"),
+                self.conclusion(cid="blank",review_cycle_id="initial",weaknesses=" "))
+            self.assertEqual([o["status"] for o in obs],["tool_error"]*5)
+            obs=self.cycle(store,"valid",self.conclusion(review_cycle_id="initial"),
+                self.conclusion(cid="conflict",review_cycle_id="initial",conclusion="Changed"),
+                self.conclusions())
+            self.assertEqual(obs[0]["result"]["status"],"recorded")
+            self.assertEqual(obs[1]["status"],"tool_error")
+            self.assertEqual(len(obs[2]["result"]["conclusions"]),1)
+            with store.connection:
+                store.connection.execute("UPDATE agent_calls SET result_json=result_json||' ' "
+                                         "WHERE cycle_id='initial' AND call_id='review'")
+            obs=self.cycle(store,"tampered",self.conclusions())
+            self.assertEqual(obs[0]["status"],"tool_error")
+
+    def test_conclusion_history_bounds_and_memory_permission(self):
+        with Store(self.path) as store:
+            self.cycle(store,"first",self.record(),self.review(),self.conclusion())
+            self.cycle(store,"second",self.review(),self.conclusion(conclusion="Still insufficient"))
+            obs=self.cycle(store,"read",self.conclusions(limit=1),self.conclusions(limit=5,cid="all"))
+            self.assertTrue(obs[0]["result"]["truncated"])
+            self.assertEqual(len(obs[1]["result"]["conclusions"]),2)
+            self.assertLessEqual(len(json.dumps(obs[1]["result"],ensure_ascii=True,
+                separators=(",",":")).encode()),6000)
+            model=Mock(side_effect=[self.conclusion(review_cycle_id="first"),
+                                    dict(type="finish",summary="done")])
+            agent=ScheduledAgent(store,self.broker,self.market,"fixture",lambda:model)
+            runtime=AgentRuntime(store,agent.registry,model,"fixture",("memory_read",),AgentLimits())
+            self.assertEqual(runtime.run("restricted-notes").status,"completed")
+            self.assertEqual(model.call_args.args[0]["observations"][0]["status"],"unavailable")
+            self.assertEqual(store.connection.execute(
+                "SELECT count(*) FROM hypothesis_review_conclusions").fetchone()[0],2)

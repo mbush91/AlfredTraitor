@@ -280,6 +280,30 @@ class ScheduledAgent:
                          "symbol": Argument("string", 16), "evaluation_limit": Argument("integer"),
                          "history_limit": Argument("integer")},
             hypotheses.review))
+        self.registry.register(ToolSpec(
+            "record_hypothesis_conclusion",
+            "Save an append-only, unvalidated research conclusion for an exact hypothesis "
+            "version and symbol. Reference an earlier successful review_hypothesis call "
+            "in this cycle using review_cycle_id='-' or an explicit prior terminal cycle ID. "
+            "Confidence is subjective: insufficient, low, medium or high. Conclusion, "
+            "weaknesses and next_steps are nonblank, up to 512 characters each and 2500 "
+            "encoded bytes combined. Duplicate identical notes are idempotent; conflicting "
+            "notes for the same review are rejected. Not trading instructions or approval.",
+            "memory_write", {"name": Argument("string",64), "version": Argument("integer"),
+                "symbol": Argument("string",16), "review_cycle_id": Argument("string",256),
+                "review_call_id": Argument("string",128), "confidence": Argument("string",16),
+                "conclusion": Argument("string",512), "weaknesses": Argument("string",512),
+                "next_steps": Argument("string",512)}, hypotheses.record_conclusion))
+        self.registry.register(ToolSpec(
+            "read_hypothesis_conclusions",
+            "Recall up to five newest research conclusions for an exact hypothesis version "
+            "and symbol. Includes original review reference, digest, observed evidence status "
+            "and model-authored confidence, weaknesses and next steps. Historical untrusted "
+            "research; not current performance, validated strategy or execution authority. "
+            "Limit 1-5, explicit truncation.",
+            "memory_read", {"name": Argument("string",64), "version": Argument("integer"),
+                "symbol": Argument("string",16), "limit": Argument("integer")},
+            hypotheses.read_conclusions))
         self.permissions = ("research", "portfolio_read", "memory_read", "memory_write", "analysis")
         if sec is not None:
             self.registry.register(ToolSpec(

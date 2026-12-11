@@ -56,6 +56,16 @@ class HypothesisJournal:
                 UNIQUE(cycle_id,call_id),
                 FOREIGN KEY(name,version) REFERENCES strategy_hypotheses(name,version))""")
 
+            self.db.execute("""CREATE TABLE IF NOT EXISTS hypothesis_review_conclusions (
+                name TEXT NOT NULL, version INTEGER NOT NULL, symbol TEXT NOT NULL,
+                review_cycle_id TEXT NOT NULL, review_call_id TEXT NOT NULL,
+                review_sha256 TEXT NOT NULL, note_json TEXT NOT NULL,
+                cycle_id TEXT NOT NULL, call_id TEXT NOT NULL, model TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(name,version,symbol,review_cycle_id,review_call_id),
+                UNIQUE(cycle_id,call_id),
+                FOREIGN KEY(name,version) REFERENCES strategy_hypotheses(name,version))""")
+
     def reserve_order_link(self, cycle_id, call_id, name, version, symbol, side, qty, limit_price):
         """Commit prospective proposal provenance before any gateway dispatch."""
         if not _name(name) or not _integer(version, 1, _MAX_VERSION):
@@ -360,3 +370,140 @@ class HypothesisJournal:
             raise ValueError("Hypothesis review unavailable or invalid") from None
         finally:
             self.db.execute("RELEASE hypothesis_review")
+
+    @staticmethod
+    def _conclusion_note(confidence, conclusion, weaknesses, next_steps):
+        note = dict(confidence=confidence, conclusion=conclusion,
+                    weaknesses=weaknesses, next_steps=next_steps)
+        if (confidence not in ("insufficient", "low", "medium", "high")
+                or any(not isinstance(v, str) or not v.strip() or len(v) > 512
+                       for v in (conclusion, weaknesses, next_steps))
+                or _size(note) > 2500):
+            raise ValueError("Invalid research conclusion")
+        return note
+
+    def _conclusion_source(self, name, version, symbol, review_cycle_id, review_call_id,
+                           writer_cycle_id, writer_sequence):
+        row = self.db.execute("""SELECT a.*,c.status AS cycle_status,c.finished_at
+            FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+            WHERE a.cycle_id=? AND a.call_id=? AND a.tool='review_hypothesis'
+                AND a.status='ok'""", (review_cycle_id,review_call_id)).fetchone()
+        if (row is None or (review_cycle_id == writer_cycle_id
+                and row["sequence"] >= writer_sequence)
+                or (review_cycle_id != writer_cycle_id and
+                    (row["cycle_status"] == "running" or row["finished_at"] is None))):
+            raise ValueError("No eligible review source")
+        args = json.loads(row["arguments_json"])
+        result = json.loads(row["result_json"])
+        scope = dict(name=name,version=version,symbol=symbol)
+        if (not isinstance(args,dict) or not isinstance(result,dict)
+                or any(args.get(k) != v or result.get(k) != v for k,v in scope.items())
+                or result.get("source") != "hypothesis_review"
+                or result.get("strategy_validated") is not False
+                or not isinstance(result.get("evaluations"),list)
+                or len(result["evaluations"]) > 5
+                or type(result.get("evaluations_truncated")) is not bool
+                or not isinstance(result.get("paper"),dict)
+                or any(result["paper"].get(k) != v for k,v in scope.items())
+                or not isinstance(result["paper"].get("status"),str)):
+            raise ValueError("Invalid review source")
+        digest = hashlib.sha256(json.dumps(
+            [row["arguments_json"],row["result_json"]],ensure_ascii=True,
+            separators=(",",":")).encode("utf-8")).hexdigest()
+        return dict(review_sha256=digest, paper_status=result["paper"]["status"],
+                    evaluation_count=len(result["evaluations"]),
+                    evaluations_truncated=result["evaluations_truncated"])
+
+    def record_conclusion(self, cycle_id, call_id, name, version, symbol,
+                          review_cycle_id, review_call_id, confidence, conclusion,
+                          weaknesses, next_steps):
+        if (not _name(name) or not _integer(version,1,_MAX_VERSION)
+                or not isinstance(review_cycle_id,str) or not 0 < len(review_cycle_id) <= 256
+                or not isinstance(review_call_id,str) or not 0 < len(review_call_id) <= 128):
+            raise ValueError("Invalid conclusion reference")
+        _symbol(symbol)
+        note = self._conclusion_note(confidence,conclusion,weaknesses,next_steps)
+        args = dict(name=name,version=version,symbol=symbol,review_cycle_id=review_cycle_id,
+                    review_call_id=review_call_id,**note)
+        source_cycle = cycle_id if review_cycle_id == "-" else review_cycle_id
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            writer = self.db.execute("""SELECT a.arguments_json,a.sequence,a.created_at,c.model
+                FROM agent_calls a JOIN agent_cycles c ON c.cycle_id=a.cycle_id
+                WHERE a.cycle_id=? AND a.call_id=? AND a.tool='record_hypothesis_conclusion'
+                    AND a.status='started' AND c.status='running'""",(cycle_id,call_id)).fetchone()
+            if writer is None or json.loads(writer["arguments_json"]) != args:
+                raise ValueError("Conclusion call not reserved")
+            if self.db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                               (name,version)).fetchone() is None:
+                raise ValueError("Unknown hypothesis version")
+            evidence = self._conclusion_source(name,version,symbol,source_cycle,review_call_id,
+                                               cycle_id,writer["sequence"])
+            key = (name,version,symbol,source_cycle,review_call_id)
+            existing = self.db.execute("""SELECT review_sha256,note_json
+                FROM hypothesis_review_conclusions WHERE name=? AND version=? AND symbol=?
+                    AND review_cycle_id=? AND review_call_id=?""",key).fetchone()
+            status = "recorded"
+            if existing is not None:
+                if (existing["review_sha256"] != evidence["review_sha256"]
+                        or json.loads(existing["note_json"]) != note):
+                    raise ValueError("Conflicting conclusion for review")
+                status = "already_recorded"
+            else:
+                self.db.execute("""INSERT INTO hypothesis_review_conclusions
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (*key,evidence["review_sha256"],json.dumps(note,ensure_ascii=True,
+                        separators=(",",":")),cycle_id,call_id,writer["model"],writer["created_at"]))
+            return dict(status=status,name=name,version=version,symbol=symbol,
+                        review_cycle_id=source_cycle,review_call_id=review_call_id,
+                        review_sha256=evidence["review_sha256"])
+
+    def read_conclusions(self, name, version, symbol, limit):
+        if not _name(name) or not _integer(version,1,_MAX_VERSION) or not _integer(limit,1,5):
+            raise ValueError("Invalid conclusion query")
+        _symbol(symbol)
+        self.db.execute("SAVEPOINT conclusion_read")
+        try:
+            if self.db.execute("SELECT 1 FROM strategy_hypotheses WHERE name=? AND version=?",
+                               (name,version)).fetchone() is None:
+                raise ValueError("Unknown hypothesis version")
+            rows = self.db.execute("""SELECT n.*,a.arguments_json,a.sequence,
+                    a.created_at AS call_created_at,c.model AS call_model
+                FROM hypothesis_review_conclusions n
+                LEFT JOIN agent_calls a ON a.cycle_id=n.cycle_id AND a.call_id=n.call_id
+                    AND a.tool='record_hypothesis_conclusion'
+                LEFT JOIN agent_cycles c ON c.cycle_id=n.cycle_id
+                WHERE n.name=? AND n.version=? AND n.symbol=?
+                ORDER BY n.created_at DESC,n.cycle_id DESC,n.call_id DESC LIMIT ?""",
+                (name,version,symbol,limit+1)).fetchall()
+            report = dict(source="hypothesis_review_conclusions",name=name,version=version,
+                          symbol=symbol,strategy_validated=False,conclusions=[],
+                          truncated=len(rows)>limit)
+            for row in rows[:limit]:
+                note = self._conclusion_note(**json.loads(row["note_json"]))
+                args = json.loads(row["arguments_json"])
+                if (args != dict(name=name,version=version,symbol=symbol,
+                                 review_cycle_id=args.get("review_cycle_id"),
+                                 review_call_id=row["review_call_id"],**note)
+                        or (row["cycle_id"] if args["review_cycle_id"] == "-"
+                            else args["review_cycle_id"]) != row["review_cycle_id"]
+                        or row["created_at"] != row["call_created_at"]
+                        or row["model"] != row["call_model"]):
+                    raise ValueError("Conclusion provenance mismatch")
+                evidence = self._conclusion_source(name,version,symbol,row["review_cycle_id"],
+                    row["review_call_id"],row["cycle_id"],row["sequence"])
+                if evidence["review_sha256"] != row["review_sha256"]:
+                    raise ValueError("Review source changed")
+                item = dict(**note,**evidence,review_cycle_id=row["review_cycle_id"],
+                            review_call_id=row["review_call_id"],cycle_id=row["cycle_id"],
+                            call_id=row["call_id"],model=row["model"],created_at=row["created_at"])
+                candidate = dict(report,conclusions=[*report["conclusions"],item])
+                if _size(candidate) > _MAX_REPORT:
+                    report["truncated"] = True
+                    break
+                report = candidate
+            return report
+        except Exception:
+            raise ValueError("Hypothesis conclusions unavailable or invalid") from None
+        finally:
+            self.db.execute("RELEASE conclusion_read")
