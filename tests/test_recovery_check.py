@@ -32,6 +32,7 @@ class RecoveryCheckTests(unittest.TestCase):
         result = verify_export(self.export)
         self.assertTrue(result["export_integrity_verified"])
         self.assertTrue(result["core_schema_verified"])
+        self.assertTrue(result["declared_foreign_keys_verified"])
         self.assertFalse(result["broker_reconciliation_verified"])
         self.assertFalse(result["execution_readiness_verified"])
         self.assertEqual(hashlib.sha256(self.export.read_bytes()).digest(), before)
@@ -78,6 +79,16 @@ class RecoveryCheckTests(unittest.TestCase):
         alias.symlink_to(self.export)
         with self.assertRaises(ValueError):
             verify_export(alias)
+
+    def test_wal_format_without_sidecars_is_not_a_standalone_export(self):
+        self.make_export()
+        with contextlib.closing(sqlite3.connect(self.export)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+        for suffix in ("-wal", "-shm"):
+            self.assertFalse(Path(str(self.export) + suffix).exists())
+        with self.assertRaises(ValueError):
+            verify_export(self.export)
+        self.assertFalse(Path(str(self.export) + "-wal").exists())
 
     def test_cli_failure_sanitizes_path(self):
         output = io.StringIO()
