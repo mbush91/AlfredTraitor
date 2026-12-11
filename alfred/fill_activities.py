@@ -1,11 +1,14 @@
 """Individual paper execution evidence and persistent local ledger."""
+from collections import deque
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
 from hashlib import sha256
 import json
 import re
 
 from alfred.market_tools import _time
-from alfred.order_journal import _number
+from alfred.order_journal import _number, _TERMINAL
+from alfred.order_history import _read_orders
 
 
 def _identifier(value, pattern):
@@ -247,3 +250,119 @@ def read_fill_ledger(store, symbol, limit):
         return report
     except Exception:
         raise ValueError("Paper execution ledger unavailable or invalid") from None
+
+
+def paper_fifo_pnl(store, symbol, limit):
+    """Calculate gross FIFO for the complete local owned cohort, not account basis."""
+    if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.]{0,15}", symbol)
+            or type(limit) is not int or not 1 <= limit <= 100):
+        raise ValueError("Invalid FIFO accounting query")
+    report = dict(source="paper_execution_ledger", mode="test", currency="USD",
+                  method_version=1, symbol=symbol, broker_refreshed=False,
+                  account_cost_basis_verified=False, fees_included=False,
+                  account_history_complete=False, opening_inventory_assumed_zero=True,
+                  status="history_limit_exceeded", order_count=None, fill_count=None,
+                  matched_qty=None, remaining_qty=None, matched_cost_basis_usd=None,
+                  remaining_cost_basis_usd=None, gross_sale_proceeds_usd=None,
+                  owned_fifo_gross_pnl_usd=None)
+    db = store.connection
+    # Keep the order and execution reads in the same SQLite read snapshot.
+    db.execute("SAVEPOINT fifo_read")
+    try:
+        orders = _read_orders(store, limit, symbol)
+        if orders["truncated"]:
+            return report
+        owned = {row["client_order_id"]: row for row in orders["orders"]}
+        report["order_count"] = len(owned)
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                  "AND name IN ('paper_execution_ledger','paper_execution_coverage')")}
+        if tables and len(tables) != 2:
+            raise ValueError("Incomplete execution ledger")
+        rows = (db.execute("""SELECT * FROM paper_execution_ledger WHERE symbol=?
+            ORDER BY execution_key,activity_sha256 LIMIT ?""", (symbol, limit + 1)).fetchall()
+                if tables else [])
+        if len(rows) > limit:
+            return report
+        report["fill_count"] = len(rows)
+        if any(row["status"] not in _TERMINAL | {"not_submitted"} for row in owned.values()):
+            report["status"] = "unresolved_orders"
+            return report
+        identity = _bound_identity(db) if rows else None
+        cumulative = {cid: Decimal(0) for cid in owned}
+        fills = []
+        previous = None
+        ambiguous = False
+        with localcontext() as ctx:
+            ctx.prec = 48
+            for row in rows:
+                item = json.loads(row["evidence_json"])
+                cid = row["client_order_id"]
+                order = owned.get(cid)
+                if (order is None or row["identity_hash"] != identity
+                        or item["client_order_id"] != cid or item["symbol"] != symbol
+                        or item["side"] != order["side"]
+                        or item["activity_sha256"] != row["activity_sha256"]
+                        or not re.fullmatch(r"[0-9a-f]{64}", row["activity_sha256"])
+                        or _digest(item) != row["evidence_sha256"]
+                        or _execution_key(_stamp_key(item["transaction_time"],
+                            _time(row["first_seen_at"]))) != row["execution_key"]):
+                    raise ValueError("Invalid execution evidence")
+                qty, price = _number(item["qty"]), _number(item["price"])
+                cum = _number(item["cum_qty"])
+                leaves = _number(item["leaves_qty"], positive=False)
+                order_limit = _number(order["limit_price"])
+                if (cum < qty or cum + leaves != _number(order["qty"])
+                        or item["type"] != ("fill" if leaves == 0 else "partial_fill")
+                        or (order["side"] == "buy" and price > order_limit)
+                        or (order["side"] == "sell" and price < order_limit)):
+                    raise ValueError("Invalid fill amounts")
+                if previous == row["execution_key"]:
+                    ambiguous = True
+                previous = row["execution_key"]
+                fills.append((cid, order["side"], qty, price, cum))
+            if ambiguous:
+                report["status"] = "ambiguous_execution_order"
+                return report
+            for cid, side, qty, price, cum in fills:
+                cumulative[cid] += qty
+                if cumulative[cid] != cum:
+                    report["status"] = "incomplete_order_fills"
+                    return report
+            if any(cumulative[cid] != _number(order["filled_qty"], positive=False)
+                   for cid, order in owned.items()):
+                report["status"] = "incomplete_order_fills"
+                return report
+            if not fills:
+                report["status"] = "no_fills"
+                return report
+            lots = deque()
+            matched = basis = proceeds = Decimal(0)
+            for _, side, qty, price, _ in fills:
+                if side == "buy":
+                    lots.append((qty, price))
+                    continue
+                remaining = qty
+                while remaining:
+                    if not lots:
+                        report["status"] = "unmatched_sale"
+                        return report
+                    lot_qty, lot_price = lots.popleft()
+                    take = min(lot_qty, remaining)
+                    basis += take * lot_price
+                    matched += take
+                    remaining -= take
+                    if lot_qty > take:
+                        lots.appendleft((lot_qty - take, lot_price))
+                proceeds += qty * price
+            report.update(status="owned_fifo_calculated", matched_qty=str(matched),
+                          remaining_qty=str(sum((qty for qty, _ in lots), Decimal(0))),
+                          matched_cost_basis_usd=str(basis),
+                          remaining_cost_basis_usd=str(sum((qty * price for qty, price in lots),
+                                                            Decimal(0))),
+                          gross_sale_proceeds_usd=str(proceeds),
+                          owned_fifo_gross_pnl_usd=str(proceeds - basis))
+            return report
+    except Exception:
+        raise ValueError("Paper FIFO evidence unavailable or invalid") from None
+    finally:
+        db.execute("RELEASE fifo_read")
